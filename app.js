@@ -1423,7 +1423,9 @@ const ACTS = {
     busy(btn, 'Testing…');
     try {
       const j = await callScript(st.scriptUrl, { token: st.scriptToken, ping: true });
-      toast(j.ok ? 'Mail script is alive' : 'Script says: ' + j.error, 4000);
+      // it works, so keep what's typed in
+      if (j.ok) { S.settings = st; save('settings'); }
+      toast(j.ok ? 'Mail script is alive · settings saved' : 'Script says: ' + j.error, 4000);
     } catch (e) { toast(/permission|error page/.test(e.message) ? e.message : 'Could not reach it. Check the URL and that it is deployed for Anyone.', 7000); }
     busy(btn);
   },
