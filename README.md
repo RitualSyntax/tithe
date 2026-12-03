@@ -51,6 +51,49 @@ Turn it off in Settings.
 
 This needs the latest `mail-script/Code.gs` (paste it in, put your token back, then Deploy → Manage deployments → New version).
 
+## Clients are companies
+
+A client can have lots of people emailing you from different addresses, and a separate accounts address for invoices:
+
+- **Invoice email**: where invoices and payment reminders go, e.g. the accounts team. Nothing else goes there.
+- **Email domains**: e.g. `company.co.uk, parentcompany.com`. Anyone emailing from those counts as this client (subdomains too).
+- **People**: the people who book you. Added automatically when you take a job from their email. Replies and pencil check-ins go to them.
+- **Merge**: if the same company got added twice, open one, pick the other under Merge and its jobs, invoices and people move across.
+- Each client can have its own day rate, hours in a day and overtime rate. Blank means your usual ones from Settings.
+
+## Rates and overtime
+
+- Rates can be per day, half day, hour or whole job.
+- Set your **hours in a standard day** (10 by default) and **overtime** (time and a half by default, or straight/double time or a set £/hr) in Settings. A day that runs over gets overtime added as its own invoice line.
+- Jobs also have **extras** (per diem, travel, parking, hotel, other) which go on the invoice as separate lines, and **on the day** details (contact, phone, parking, kit, running order) which also go in the calendar event.
+- Enquiry emails are checked for hourly rates ("£30 an hour", "£28ph", "hourly rate of £32"), half days, flat fees, overtime ("OT £40/hr", "time and a half after 10 hours", "12 hour day") and per diems.
+
+## Nothing gets sent without you
+
+- **Quote**: on a possible job, tap **Quote**. Check the rate, and it emails a PDF quote in the same thread, then pencils the job in.
+- **Chasing payments**: overdue invoices show on Home with a **Chase** button. You see and edit the email first, can attach the invoice again, and can add the late payment compensation line.
+- **Daily overdue email**: at 9am your Google script emails you a list of anything overdue, so you know who to chase. Turn it off in Settings.
+- **Pencils to chase**: if a pencil hasn't been confirmed after 5 days (change it in Settings) it shows on the Work tab with **Check in**, which emails the person who booked you.
+- **Mileage**: finished jobs with a venue show under **Mileage to claim**. Google Maps works out the distance from your home address, you check it and tap **Add as expense**.
+
+## Monzo (seeing when you've been paid)
+
+Tithe can look at money coming into your Monzo account and match it to invoices (by the invoice number in the reference, the amount, or the client's name). Matches show under **Money in** with **Mark paid**. It can only read, not move money. Payment emails that mention an invoice number ("remittance advice") show up there too.
+
+One-off setup:
+
+1. Go to **developers.monzo.com** and sign in with your Monzo email. Tap the link they email you, then approve in the Monzo app.
+2. Click **Clients → New OAuth Client**. Name it **Tithe**, set **Confidentiality** to **Confidential**, and for **Redirect URL** paste the address shown in Tithe → Settings → Monzo (it's your Google script's URL). Submit.
+3. Copy the **Client ID** and **Client secret** into Tithe → Settings → Monzo and tap **1. Connect**.
+4. Monzo's login opens. Enter your email, tap the link they send you, and you'll land on a page saying **Connected to Monzo**. Then open the Monzo app and approve access.
+5. Back in Tithe, tap **2. Pick account** and choose your **Business** account.
+
+Monzo makes you re-approve every 90 days. Tithe warns you near the time: just tap **1. Connect** again.
+
+## Google script update for all this
+
+Paste the latest `mail-script/Code.gs` in, put your token back on line 4, then run **authorise** and Allow (it asks for Maps and for running daily on its own, for the 9am overdue email), then Deploy → Manage deployments → New version.
+
 ## How things work
 
 - **Invoice numbers** count up automatically (`INV-0001`...). Change the prefix in settings, e.g. `RS-`.

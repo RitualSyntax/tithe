@@ -42,13 +42,18 @@ const DEFAULTS = {
   vatReg: false, vatRate: 20, vatNo: '',
   scriptUrl: '', scriptToken: '', bccSelf: true,
   workCal: true, workCalName: 'Work', dayRate: '', scanMail: true,
+  dayHours: 10, otMode: 'x1.5', otRate: '', halfRate: '', homeAddr: '', pencilDays: 5,
+  overdueEmail: true, lateFee: true, quotePrefix: 'Q-', nextQuote: 1, quoteValid: 14,
+  chaseBody: "Hi {client},\n\nJust a friendly reminder that invoice {number} for {total} was due on {due} and is now {days} days overdue. I've attached it again for convenience.\n\nCould you let me know when it'll be paid?\n\nThanks,\n{name}",
+  pencilBody: "Hi {name},\n\nJust checking in on {date}. Is that still going ahead? Happy to keep it pencilled, just let me know either way.\n\nThanks,\n{me}",
+  quoteBody: "Hi {name},\n\nThanks for getting in touch. I've attached a quote for the work {date}. Let me know if you'd like to go ahead and I'll pencil it in.\n\nThanks,\n{me}",
   replyYes: "Hi {name},\n\nYes, I'm free {date}. Pencil me in and send over the details when you have them.\n\nThanks,\n{me}",
   replyNo: "Hi {name},\n\nThanks for thinking of me. Unfortunately I'm already booked {date}, but please keep me in mind for the next one.\n\nThanks,\n{me}",
   subject: 'Invoice {number} from {business}',
   body: 'Hi {client},\n\nPlease find attached invoice {number} for {total}, due by {due}.\n\nThanks,\n{name}'
 };
 
-const S = { settings: { ...DEFAULTS }, clients: [], invoices: [], expenses: [], jobs: [], enq: { at: 0, list: [], seen: {} } };
+const S = { settings: { ...DEFAULTS }, clients: [], invoices: [], expenses: [], jobs: [], enq: { at: 0, list: [], seen: {} }, pay: { at: 0, list: [], remit: [], seen: {} } };
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -141,6 +146,11 @@ async function load() {
   for (const k of ['clients', 'invoices', 'expenses', 'jobs']) S[k] = (await db.get('kv', k)) || [];
   S.settings = { ...DEFAULTS, ...((await db.get('kv', 'settings')) || {}) };
   S.enq = { at: 0, list: [], seen: {}, ...((await db.get('kv', 'enq')) || {}) };
+  S.pay = { at: 0, list: [], remit: [], seen: {}, ...((await db.get('kv', 'pay')) || {}) };
+  // older jobs had no created time, start their pencil clock now
+  let fix = false;
+  S.jobs.forEach(j => { if (!j.created) { j.created = Date.now(); fix = true; } });
+  if (fix) save('jobs');
 }
 
 // ---------- maths ----------
@@ -235,8 +245,19 @@ function expRow(e) {
   </div>`;
 }
 
+function moneyInCard() {
+  const pm = paymentMatches();
+  if (!pm.length) return '';
+  return `<div class="card warn"><h3>Money in</h3>${pm.map(x => `<div class="item" style="cursor:default"><div style="min-width:0">
+      <b>${x.amt != null ? money(x.amt) + ' from ' : ''}${esc(x.from)}</b> <span class="muted">${fmtDate(x.at)}</span>
+      <div class="small">Looks like <b>${esc(x.inv.number)}</b> (${esc((clientById(x.inv.clientId) || {}).name || '')}, ${money(totals(x.inv).total)}). ${esc(x.why.charAt(0).toUpperCase() + x.why.slice(1))} · ${x.src}</div>
+      <div class="row" style="margin-top:8px"><button class="btn solid sm" data-act="payYes" data-id="${esc(x.id)}" data-inv="${x.inv.id}" data-at="${x.at}">Mark paid</button>
+        <button class="btn ghost sm" data-act="payNo" data-id="${esc(x.id)}">Not this</button></div></div></div>`).join('')}</div>`;
+}
+
 const VIEWS = {
   home() {
+    syncOverdue();
     const st = S.settings, t = yearData(taxYearOf(today()));
     const owed = S.invoices.filter(i => i.status === 'sent');
     const overdue = owed.filter(i => i.due < today());
@@ -259,10 +280,17 @@ const VIEWS = {
       </div>
       ${(() => { const nx = sortJobs(S.jobs.filter(j => j.status !== 'cancelled' && jobEnd(j) >= today()))[0];
         return nx ? `<div class="card"><h3>Next job</h3>${jobRow(nx)}</div>` : ''; })()}
+      ${moneyInCard()}
+      ${S.pay.err && S.settings.monzoOn ? `<div class="card warn"><p class="small">Monzo: ${esc(S.pay.err)}</p><button class="btn ghost sm" data-act="settings" style="margin-top:8px">Settings</button></div>`
+        : S.pay.connectedAt && Date.now() - S.pay.connectedAt > 80 * 864e5 ? `<div class="card warn"><p class="small">Monzo needs re-approving by ${fmtDate(iso(new Date(S.pay.connectedAt + 90 * 864e5)))}. Settings → Monzo → Connect.</p></div>` : ''}
       <div class="card"><h3>Owed to you</h3>
         <div class="stats">${stat('Outstanding', money(sum(owed.map(i => totals(i).total))))}
           ${stat('Overdue', `${overdue.length} · ${money(sum(overdue.map(i => totals(i).total)))}`, overdue.length ? 'red' : '')}</div>
+        ${overdue.sort((a, b) => a.due.localeCompare(b.due)).map(i => `<div class="item" style="cursor:default"><div><b>${esc(i.number)}</b> <span class="muted">${esc((clientById(i.clientId) || {}).name || '')}</span>
+          <div class="mono red">${daysLate(i)} days late${(i.chased || []).length ? ` · chased ${fmtDate(i.chased[i.chased.length - 1])}` : ''}</div></div>
+          <div class="right"><div class="amt">${money(totals(i).total)}</div><button class="btn ghost sm" data-act="chase" data-id="${i.id}" style="margin-top:4px">Chase</button></div></div>`).join('')}
       </div>
+      ${earningsCard()}
       <div class="card"><h3>Recent invoices</h3>
         ${recent.length ? recent.map(invRow).join('') : '<div class="empty">Nothing yet. It is waiting.</div>'}
       </div>`;
@@ -287,8 +315,14 @@ const VIEWS = {
     const dayJobs = sortJobs(onDay(selDay));
     const ready = readyToInvoice();
     const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td)).slice(0, 6);
-    const pw = S.settings.scanMail ? possibleWork() : [], fu = S.settings.scanMail ? followUps() : [];
+    const pw = S.settings.scanMail ? possibleWork() : [], fu = S.settings.scanMail ? followUps() : [], stale = stalePencils(), miles = mileageDue();
     return `
+      ${stale.length ? `<div class="card warn"><h3>Pencils to chase</h3>${stale.map(j => `<div class="item" style="cursor:default"><div style="min-width:0">
+          <b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${jobRange(j)}</span>
+          <div class="small">Pencilled ${Math.round((Date.now() - (j.pencilAt || j.created)) / 864e5)} days ago and not confirmed yet.</div>
+          <div class="row" style="margin-top:8px"><button class="btn solid sm" data-act="pencilChase" data-id="${j.id}">Check in</button>
+            <button class="btn ghost sm" data-act="openJob" data-id="${j.id}">Open</button>
+            <button class="btn ghost sm" data-act="pencilLater" data-id="${j.id}">Not yet</button></div></div></div>`).join('')}</div>` : ''}
       ${fu.length ? `<div class="card warn"><h3>Updates on your pencils</h3>${fu.map(f => `<div class="item" style="cursor:default"><div style="min-width:0">
           <b>${esc((clientById(f.j.clientId) || {}).name || 'Job')}</b> <span class="muted">${jobRange(f.j)}</span>
           <div class="small" style="margin-top:2px">${f.type === 'confirm' ? 'Their latest email sounds like it\'s <b class="ok">confirmed</b>.' : 'Their latest email sounds like it\'s <b class="red">cancelled</b>.'}</div>
@@ -300,11 +334,12 @@ const VIEWS = {
         ${pw.map(p => { const cl = clashes(p.start, p.end || p.start); return `<div class="item" style="cursor:default"><div style="min-width:0;flex:1">
           <b>${esc(p.who)}</b> <span class="muted">${enqDateText(p).replace(/^on /, '')}${p.call ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span>
           <div class="mono muted" style="text-transform:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.title || '(no subject)')}</div>
-          ${p.venue || p.rate ? `<div class="mono muted" style="text-transform:none">${[p.venue, p.rate ? '£' + p.rate + (p.rateType === 'hour' ? '/hr' : p.rateType === 'fixed' ? ' job' : '/day') : ''].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+          ${p.venue || p.rate || p.otRate ? `<div class="mono muted" style="text-transform:none">${[p.venue, p.rate ? '£' + p.rate + ({ hour: '/hr', fixed: ' job', half: '/half day' }[p.rateType] || '/day') : '', p.dayHours ? p.dayHours + 'h day' : '', p.otRate ? 'OT £' + p.otRate + '/hr' : '', p.perDiem ? 'PD £' + p.perDiem : ''].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
           ${cl.length ? `<div class="small red" style="margin-top:2px">Clashes with ${esc(clashText(cl))}</div>` : ''}
           <div class="row" style="margin-top:8px">
             <button class="btn solid sm" data-act="enqYes" data-id="${esc(p.id)}">I'm free</button>
             <button class="btn ghost sm" data-act="enqNo" data-id="${esc(p.id)}">Can't do it</button>
+            <button class="btn ghost sm" data-act="enqQuote" data-id="${esc(p.id)}">Quote</button>
             <button class="btn ghost sm" data-act="enqMail" data-id="${esc(p.id)}">Email</button>
             <button class="btn ghost sm" data-act="enqIgnore" data-id="${esc(p.id)}">Ignore</button></div>
         </div></div>`; }).join('')}</div>` : ''}
@@ -317,6 +352,8 @@ const VIEWS = {
       <div class="card"><div class="row spread"><h3 style="margin:0">${fmtDate(selDay)}</h3>
         <button class="btn solid sm" data-act="newJob" data-d="${selDay}">+ Add job</button></div>
         <div style="margin-top:6px">${dayJobs.length ? dayJobs.map(jobRow).join('') : '<div class="empty">Free.</div>'}</div></div>
+      ${miles.length ? `<div class="card"><h3>Mileage to claim</h3>${miles.map(j => `<div class="item" data-act="mileOpen" data-id="${j.id}"><div><b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${jobRange(j)}</span>
+          <div class="mono muted" style="text-transform:none">${esc(j.venue)}</div></div><div class="right"><span class="tag sent">Claim</span></div></div>`).join('')}</div>` : ''}
       ${ready.length ? `<div class="card warn"><h3>Ready to invoice</h3>${ready.map(r => `
         <div class="item" data-act="jobsToInv" data-c="${r.clientId}"><div><b>${esc(r.name)}</b>
           <div class="mono muted">${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} done, not invoiced</div></div>
@@ -334,6 +371,7 @@ const VIEWS = {
           `<button class="chip ${f === k ? 'on' : ''}" data-act="invFilter" data-f="${k}">${k}</button>`).join('')}</div>
       </div>
       <button class="btn solid wide" data-act="newInv" style="margin-top:10px">New invoice</button>
+      ${moneyInCard()}
       <div class="card">${list.length ? list.map(invRow).join('') : '<div class="empty">No invoices here.</div>'}</div>`;
   },
 
@@ -345,7 +383,8 @@ const VIEWS = {
         const inv = S.invoices.filter(i => i.clientId === c.id && i.status !== 'draft');
         const owed = sum(inv.filter(i => i.status === 'sent').map(i => totals(i).total));
         return `<div class="item" data-act="openClient" data-id="${c.id}">
-          <div><b>${esc(c.name)}</b><div class="mono muted" style="text-transform:none">${esc(c.email || 'No email')}</div></div>
+          <div><b>${esc(c.name)}</b><div class="mono muted" style="text-transform:none">${esc(c.email || 'No invoice email')}</div>
+            ${(c.people || []).length || c.domains ? `<div class="mono muted" style="text-transform:none">${[(c.people || []).length ? c.people.length + ' ' + (c.people.length === 1 ? 'person' : 'people') : '', c.domains].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div>
           <div class="right"><div class="amt">${money(sum(inv.map(i => totals(i).total)))}</div>
             <div class="mono ${owed ? 'red' : 'muted'}">${owed ? money(owed) + ' owed' : inv.length + ' inv'}</div></div>
         </div>`;
@@ -489,6 +528,7 @@ function invoiceSheet(arg) {
     ${isNew ? '' : `<div class="actions">
       ${cur.status === 'paid' ? '<button class="btn ghost sm" data-act="unpaidInv">Mark unpaid</button>' : '<button class="btn ghost ok sm" data-act="paidInv">Mark paid</button>'}
       ${cur.status === 'draft' ? '<button class="btn ghost sm" data-act="markSent">Mark sent</button>' : ''}
+      ${statusOf(cur) === 'overdue' ? '<button class="btn ghost sm" data-act="chase" data-id="' + cur.id + '">Chase</button>' : ''}
       <button class="btn ghost sm" data-act="dupInv">Duplicate</button>
       <button class="btn ghost danger sm" data-act="delInv">Delete</button>
     </div>`}
@@ -590,7 +630,8 @@ async function buildPdf(inv) {
   doc.setFont('helvetica', 'bold'); doc.setFontSize(19); doc.setTextColor(...ink);
   doc.text(st.business || st.name || 'Invoice', L, y);
   doc.setFontSize(22); doc.setTextColor(...red);
-  doc.text('INVOICE', RR, y, { align: 'right' });
+  const isQ = inv.kind === 'quote';
+  doc.text(isQ ? 'QUOTE' : 'INVOICE', RR, y, { align: 'right' });
   y += 9;
 
   // from (left) + meta (right)
@@ -598,7 +639,7 @@ async function buildPdf(inv) {
   const from = [st.business && st.name ? st.name : '', ...String(st.address || '').split('\n'), st.email, st.phone].map(s => (s || '').trim()).filter(Boolean);
   doc.setTextColor(...grey);
   from.forEach((l, i) => doc.text(l, L, y + i * 4.6));
-  [['Invoice no.', inv.number], ['Date', fmtDate(inv.date)], ['Due', fmtDate(inv.due)]].forEach(([k, v], i) => {
+  [[isQ ? 'Quote no.' : 'Invoice no.', inv.number], ['Date', fmtDate(inv.date)], [isQ ? 'Valid until' : 'Due', fmtDate(inv.due)]].forEach(([k, v], i) => {
     doc.setTextColor(...grey); doc.text(k, RR - 52, y + i * 5.2);
     doc.setTextColor(...ink); doc.text(v, RR, y + i * 5.2, { align: 'right' });
   });
@@ -646,11 +687,11 @@ async function buildPdf(inv) {
   if (t.vat) { totRow('Subtotal', money(t.sub)); totRow(`VAT ${inv.vatRate}%`, money(t.vat)); }
   doc.setDrawColor(...red); doc.setLineWidth(.5); doc.line(RR - 62, y - 3.5, RR, y - 3.5); doc.setLineWidth(.2);
   y += 2;
-  totRow('Total due', money(t.total), true);
+  totRow(isQ ? 'Total' : 'Total due', money(t.total), true);
   y += 6;
 
   // payment details
-  const pay = [['Bank', st.bankName], ['Account name', st.accName], ['Sort code', st.sortCode], ['Account no.', st.accNo]].filter(r => r[1]);
+  const pay = isQ ? [] : [['Bank', st.bankName], ['Account name', st.accName], ['Sort code', st.sortCode], ['Account no.', st.accNo]].filter(r => r[1]);
   if (pay.length) {
     newPageIf(pay.length * 5 + 14);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...red);
@@ -664,7 +705,7 @@ async function buildPdf(inv) {
     doc.text(`Payment due by ${fmtDate(inv.due)}.`, L, y + 1); y += 9;
   }
 
-  const notes = [inv.notes, st.footer].filter(Boolean).join('\n\n');
+  const notes = [inv.notes, isQ ? `This quote is valid until ${fmtDate(inv.due)}. Final invoice reflects actual hours worked.` : st.footer].filter(Boolean).join('\n\n');
   if (notes) {
     const nl = doc.splitTextToSize(notes, W);
     newPageIf(nl.length * 4.5);
@@ -719,12 +760,28 @@ function jobHours(j) {
   const [a, b] = [j.call, j.finish].map(t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; });
   return ((b - a + 1440) % 1440 || 1440) / 60;
 }
-function jobAmount(j) {
+const jobClient = j => clientById(j.clientId) || {};
+// hours a day covers before overtime. half day = half of it
+function dayLen(j) { const v = +j.dayHours || +jobClient(j).dayHours || +S.settings.dayHours || 10; return j.rateType === 'half' ? v / 2 : v; }
+function otRateOf(j) {
+  if (+j.otRate) return +j.otRate;
+  if (+jobClient(j).otRate) return +jobClient(j).otRate;
+  const st = S.settings;
+  if (st.otMode === 'fixed') return +st.otRate || 0;
+  if (st.otMode === 'none') return 0;
+  return r2((+j.rate || 0) / dayLen(j) * ({ x1: 1, 'x1.5': 1.5, x2: 2 }[st.otMode] || 1.5));
+}
+// overtime hours per day
+const jobOT = j => (j.rateType === 'day' || j.rateType === 'half') && !j.allDay && otRateOf(j) ? Math.max(0, r2(jobHours(j) - dayLen(j))) : 0;
+const jobExtras = j => r2((+j.perDiem || 0) * jobDays(j).length + (+j.travel || 0) + (+j.parking || 0) + (+j.hotel || 0) + (+j.other || 0));
+function jobBase(j) {
   const r = +j.rate || 0, n = jobDays(j).length;
   if (j.rateType === 'hour') return r2(r * jobHours(j) * n);
   if (j.rateType === 'fixed') return r2(r);
   return r2(r * n);
 }
+const jobOTPay = j => r2(jobOT(j) * jobDays(j).length * otRateOf(j));
+const jobAmount = j => r2(jobBase(j) + jobOTPay(j) + jobExtras(j));
 // done = marked done, or confirmed and already finished
 const jobDone = j => j.status === 'done' || (j.status === 'confirmed' && jobEnd(j) < today());
 const sortJobs = a => a.sort((x, y) => x.start.localeCompare(y.start) || (x.call || '').localeCompare(y.call || ''));
@@ -762,6 +819,7 @@ function jobSheet(arg, date) {
     start: date || today(), end: date || today(), allDay: false, call: '08:00', finish: '18:00',
     rate: S.settings.dayRate || '', rateType: 'day', status: 'confirmed', notes: ''
   };
+  if (!arg) { const c = clientById(cj.clientId); if (c && +c.dayRate) cj.rate = c.dayRate; }
   const isNew = !S.jobs.some(j => j.id === cj.id);
   const opts = [...S.clients].sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === cj.clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const inv = cj.invoiceId && S.invoices.find(i => i.id === cj.invoiceId);
@@ -781,9 +839,38 @@ function jobSheet(arg, date) {
     </div>
     <div class="grid2">
       <label>Rate £<input id="jRate" type="number" inputmode="decimal" step="any" value="${esc(cj.rate)}"></label>
-      <label>Per<select id="jType">${[['day', 'Day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${cj.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Per<select id="jType">${[['day', 'Day'], ['half', 'Half day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${cj.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <p class="hint" id="jSum"></p>
+    <details class="more" ${+cj.dayHours || +cj.otRate ? 'open' : ''}><summary>Overtime</summary>
+      <div class="grid2">
+        <label>Hours in a day<input id="jDayH" type="number" inputmode="decimal" step="any" value="${esc(cj.dayHours || '')}"></label>
+        <label>Overtime £/hr<input id="jOt" type="number" inputmode="decimal" step="any" value="${esc(cj.otRate || '')}"></label>
+      </div>
+      <p class="hint" id="jOtHint"></p>
+    </details>
+    <details class="more" ${jobExtras(cj) ? 'open' : ''}><summary>Extras</summary>
+      <div class="grid2">
+        <label>Per diem £/day<input id="jPd" type="number" inputmode="decimal" step="any" value="${esc(cj.perDiem || '')}"></label>
+        <label>Travel £<input id="jTravel" type="number" inputmode="decimal" step="any" value="${esc(cj.travel || '')}"></label>
+        <label>Parking £<input id="jParking" type="number" inputmode="decimal" step="any" value="${esc(cj.parking || '')}"></label>
+        <label>Hotel £<input id="jHotel" type="number" inputmode="decimal" step="any" value="${esc(cj.hotel || '')}"></label>
+        <label>Other £<input id="jOther" type="number" inputmode="decimal" step="any" value="${esc(cj.other || '')}"></label>
+        <label>What's other<input id="jOtherD" value="${esc(cj.otherDesc || '')}" placeholder="e.g. Kit hire"></label>
+      </div>
+      <p class="hint">Added to the invoice as their own lines.</p>
+    </details>
+    <details class="more" ${cj.contact || cj.phone || cj.parkInfo || cj.kit || cj.running ? 'open' : ''}><summary>On the day</summary>
+      <div class="grid2">
+        <label>Contact<input id="jContact" value="${esc(cj.contact || '')}" placeholder="Name"></label>
+        <label>Their phone<input id="jPhone" type="tel" value="${esc(cj.phone || '')}"></label>
+      </div>
+      <label>Parking / access<input id="jPark" value="${esc(cj.parkInfo || '')}" placeholder="e.g. Stage door, loading bay B"></label>
+      <label>Kit to bring<textarea id="jKit" rows="2">${esc(cj.kit || '')}</textarea></label>
+      <label>Running order / crew<textarea id="jRun" rows="3">${esc(cj.running || '')}</textarea></label>
+      ${cj.phone ? `<p><a class="red" href="tel:${esc(cj.phone.replace(/\s/g, ''))}">Call ${esc(cj.contact || cj.phone)}</a></p>` : ''}
+      <p class="hint">Goes in the calendar event too.</p>
+    </details>
     <label>Status<select id="jStatus">${JOB_STATUS.map(([k, l]) => `<option value="${k}" ${cj.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Notes<textarea id="jNotes" rows="2" placeholder="Contact on the day, parking, kit, PO number">${esc(cj.notes)}</textarea></label>
     <p class="small red" id="jClash"></p>
@@ -796,16 +883,25 @@ function jobSheet(arg, date) {
   `, () => {
     const upd = () => {
       readJob();
-      const n = jobDays(cj).length, h = jobHours(cj);
-      $('#jSum').textContent = `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${+cj.rate ? ` · ${money(jobAmount(cj))}` : ''}`;
+      const n = jobDays(cj).length, h = jobHours(cj), ot = jobOT(cj), ex = jobExtras(cj);
+      const parts = [+cj.rate ? money(jobBase(cj)) : '', ot ? `${r2(ot * n)}h OT ${money(jobOTPay(cj))}` : '', ex ? `extras ${money(ex)}` : ''].filter(Boolean);
+      $('#jSum').textContent = `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${parts.length ? ' · ' + parts.join(' + ') + (parts.length > 1 ? ` = ${money(jobAmount(cj))}` : '') : ''}`;
+      const dl = dayLen({ ...cj, dayHours: 0 }), auto = otRateOf({ ...cj, otRate: 0 });
+      $('#jDayH').placeholder = String(+jobClient(cj).dayHours || +S.settings.dayHours || 10);
+      $('#jOt').placeholder = auto ? String(auto) : 'none';
+      $('#jOtHint').textContent = cj.rateType === 'hour' || cj.rateType === 'fixed' ? 'Overtime only applies to day and half-day rates.'
+        : `Blank = your usual: ${dl}h ${cj.rateType === 'half' ? 'half ' : ''}day, then ${auto ? money(auto) + '/hr' : 'no overtime'}.`;
       const cl = cj.status === 'cancelled' ? [] : clashes(cj.start, jobEnd(cj), cj.id);
       $('#jClash').textContent = cl.length ? 'Clashes with ' + clashText(cl) : '';
     };
     $('#jAll').onchange = () => { $('#jTimes').hidden = $('#jAll').checked; upd(); };
     $('#jStart').onchange = () => { if ($('#jEnd').value < $('#jStart').value) $('#jEnd').value = $('#jStart').value; upd(); };
-    ['jEnd', 'jCall', 'jFinish', 'jRate', 'jType'].forEach(id => $('#' + id).oninput = upd);
+    ['jEnd', 'jCall', 'jFinish', 'jRate', 'jType', 'jDayH', 'jOt', 'jPd', 'jTravel', 'jParking', 'jHotel', 'jOther'].forEach(id => $('#' + id).oninput = upd);
     $('#jType').onchange = upd;
-    $('#jClient').onchange = e => { if (e.target.value === '__new') { readJob(); clientSheet(null, c => { cj.clientId = c.id; jobSheet(cj); }, () => jobSheet(cj)); } };
+    $('#jClient').onchange = e => {
+      const c = clientById(e.target.value);
+      if (c && isNew && +c.dayRate && (!+$('#jRate').value || +$('#jRate').value === +S.settings.dayRate)) { $('#jRate').value = c.dayRate; upd(); }
+      if (e.target.value === '__new') { readJob(); clientSheet(null, c => { cj.clientId = c.id; jobSheet(cj); }, () => jobSheet(cj)); } };
     upd();
   });
 }
@@ -816,22 +912,36 @@ function readJob() {
     title: $('#jTitle').value.trim(), venue: $('#jVenue').value.trim(),
     start: $('#jStart').value || today(), end: $('#jEnd').value || $('#jStart').value || today(),
     allDay: $('#jAll').checked, call: $('#jCall').value, finish: $('#jFinish').value,
-    rate: $('#jRate').value, rateType: $('#jType').value, status: $('#jStatus').value, notes: $('#jNotes').value.trim()
+    rate: $('#jRate').value, rateType: $('#jType').value, status: $('#jStatus').value, notes: $('#jNotes').value.trim(),
+    dayHours: $('#jDayH').value, otRate: $('#jOt').value,
+    perDiem: $('#jPd').value, travel: $('#jTravel').value, parking: $('#jParking').value, hotel: $('#jHotel').value, other: $('#jOther').value, otherDesc: $('#jOtherD').value.trim(),
+    contact: $('#jContact').value.trim(), phone: $('#jPhone').value.trim(), parkInfo: $('#jPark').value.trim(), kit: $('#jKit').value.trim(), running: $('#jRun').value.trim()
   });
   if (cj.end < cj.start) cj.end = cj.start;
 }
+
+// invoice / quote lines for one job
+function jobLines(j) {
+    const days = jobDays(j).length, what = [j.title || 'Work', j.venue].filter(Boolean).join(', ');
+    const when = jobRange(j), out = [];
+    if (j.rateType === 'hour') out.push({ desc: `${what}, ${when}`, qty: r2(jobHours(j) * days), rate: +j.rate });
+    else if (j.rateType === 'fixed') out.push({ desc: `${what}, ${when}`, qty: 1, rate: +j.rate });
+    else out.push({ desc: `${what}${j.rateType === 'half' ? ' (half day)' : ''}, ${when}`, qty: days, rate: +j.rate });
+    const ot = jobOT(j);
+    if (ot) out.push({ desc: `Overtime, ${when} (${r2(ot)}h a day over ${dayLen(j)}h)`, qty: r2(ot * days), rate: otRateOf(j) });
+    if (+j.perDiem) out.push({ desc: `Per diem, ${when}`, qty: days, rate: +j.perDiem });
+    if (+j.travel) out.push({ desc: `Travel, ${when}`, qty: 1, rate: +j.travel });
+    if (+j.parking) out.push({ desc: `Parking, ${when}`, qty: 1, rate: +j.parking });
+    if (+j.hotel) out.push({ desc: `Accommodation, ${when}`, qty: 1, rate: +j.hotel });
+    if (+j.other) out.push({ desc: `${j.otherDesc || 'Other costs'}, ${when}`, qty: 1, rate: +j.other });
+    return out;
+  }
 
 function invoiceFromJobs(clientId) {
   const jobs = readyToInvoice().find(r => r.clientId === clientId);
   if (!jobs) return;
   const inv = blankInvoice(clientId);
-  inv.items = jobs.jobs.map(j => {
-    const days = jobDays(j).length, what = [j.title || 'Work', j.venue].filter(Boolean).join(', ');
-    const when = jobRange(j);
-    if (j.rateType === 'hour') return { desc: `${what}, ${when}`, qty: r2(jobHours(j) * days), rate: +j.rate };
-    if (j.rateType === 'fixed') return { desc: `${what}, ${when}`, qty: 1, rate: +j.rate };
-    return { desc: `${what}, ${when}`, qty: days, rate: +j.rate };
-  });
+  inv.items = jobs.jobs.flatMap(jobLines);
   inv._jobs = jobs.jobs.map(j => j.id);
   invoiceSheet(inv);
 }
@@ -846,7 +956,9 @@ async function syncJobs(loud) {
   S.jobs.filter(j => st.workCal && j.status !== 'cancelled' && jobEnd(j) >= lo && j.start <= hi).forEach(j => {
     const c = clientById(j.clientId);
     const title = `${j.status === 'pencil' ? '(Pencil) ' : ''}${c ? c.name : 'Work'}${j.title ? ' – ' + j.title : ''}`;
-    const desc = [j.title, +j.rate ? `${money(+j.rate)} per ${j.rateType === 'fixed' ? 'job' : j.rateType}` : '', j.notes].filter(Boolean).join('\n');
+    const desc = [j.title, +j.rate ? `${money(+j.rate)} per ${{ fixed: 'job', half: 'half day' }[j.rateType] || j.rateType}` : '',
+      j.contact || j.phone ? `Contact: ${[j.contact, j.phone].filter(Boolean).join(' ')}` : '', j.parkInfo ? 'Parking: ' + j.parkInfo : '',
+      j.kit ? 'Kit: ' + j.kit : '', j.running ? 'Running order:\n' + j.running : '', j.notes].filter(Boolean).join('\n');
     if (j.allDay || !j.call) items.push({ id: j.id, t: title, sd: j.start, ed: addDays(jobEnd(j), 1), all: true, loc: j.venue, desc });
     else jobDays(j).forEach(d => {
       const ed = j.finish && j.finish <= j.call ? addDays(d, 1) : d;
@@ -1045,11 +1157,31 @@ function parseEnquiry(e) {
   else if ((m = /\b(?:until|till|finish(?:ing|es)?|wrap(?:ping)?)\s*(?:at\s+|around\s+|about\s+)?([01]?\d|2[0-3])[:.]([0-5]\d)\b/i.exec(txt))) finish = hm(m[1], m[2]);
   if (finish === call) finish = '';
 
-  // rate
-  let rate = '', rateType = 'day';
-  if ((m = /£\s?(\d{2,4}(?:\.\d{2})?)\s*(?:\+\s*vat\s*)?(?:\/|per|a|p|for(?:\s+the)?)?\s*(day|d\b|hour|hr|h\b|ph\b|job|show|gig|event)?/i.exec(txt))) {
-    rate = m[1]; const u = (m[2] || '').toLowerCase();
-    rateType = /^(hour|hr|h|ph)/.test(u) ? 'hour' : /^(job|show|gig|event)/.test(u) ? 'fixed' : 'day';
+  // money: the main rate, plus overtime / per diem if they mention them
+  let rate = '', rateType = 'day', otRate = '', perDiem = '', dayHours = '', otMode = '';
+  const moneyRe = /£\s?(\d{1,4}(?:,\d{3})?(?:\.\d{1,2})?)/g;
+  let mm;
+  while ((mm = moneyRe.exec(txt))) {
+    const amt = mm[1].replace(/,/g, '');
+    const before = txt.slice(Math.max(0, mm.index - 40), mm.index).toLowerCase();
+    const after = txt.slice(mm.index + mm[0].length, mm.index + mm[0].length + 40).toLowerCase();
+    if (/(per\s*diem|\bp\.?d\.?\b|subsistence|food allowance|buyout)[^£.]*$/.test(before) || /^\s*(?:a\s+day\s+)?(?:per\s*diem|p\.?d\.?\b|subsistence)/.test(after)) { if (!perDiem) perDiem = amt; continue; }
+    if (/(over\s*time|\bo\/?t\b)[^£.]*$/.test(before) || /^\s*(?:\+\s*vat\s*)?(?:(?:per|an?|p\/?|\/)\s*(?:hour|hr|h)\b\s*)?(?:for\s+)?(?:over\s*time|o\/?t)\b/.test(after)) { if (!otRate) otRate = amt; continue; }
+    if (rate) continue;
+    rate = amt;
+    const hourly = /^\s*(?:\+\s*vat\s*)?(?:(?:per|an?|p\/?|\/)\s*(?:hour|hr|h)\b|ph\b|p\/h\b|phr\b|hourly\b)/.test(after) || /hourly\s*(?:rate)?\s*(?:of|is|:|=)?\s*$/.test(before) || /(?:per|an?)\s+hour\s*(?:rate)?\s*(?:of|is|:)?\s*$/.test(before);
+    const half = /half[\s-]?day[^£.]*$/.test(before) || /^\s*(?:\+\s*vat\s*)?(?:per|a|for\s+(?:a|the))?\s*half[\s-]?day/.test(after);
+    const fixed = /^\s*(?:\+\s*vat\s*)?(?:for\s+(?:the\s+)?|per\s+|a\s+)?(?:job|show|gig|event|whole|total|flat|fee|all in)\b/.test(after) || /(flat|fee|total|budget|all in)\s*(?:rate|fee)?\s*(?:of|is|:)?\s*$/.test(before);
+    rateType = hourly ? 'hour' : half ? 'half' : fixed ? 'fixed' : 'day';
+  }
+  if (/time and a half/i.test(txt)) otMode = 'x1.5'; else if (/double time/i.test(txt)) otMode = 'x2'; else if (/straight time/i.test(txt)) otMode = 'x1';
+  if ((m = /\b(?:o\/?t|over\s*time)\s*(?:kicks in\s*|starts\s*|applies\s*)?(?:after|over|beyond|past)\s*(\d{1,2})\s*(?:hrs?|hours?|h)\b/i.exec(txt)) ||
+      (m = /\b(\d{1,2})\s*-?\s*(?:hrs?|hours?|h)\s*(?:\+\s*\d+\s*(?:mins?)?\s*)?(?:day|days|shift|shifts)\b/i.exec(txt)) ||
+      (m = /\bday\s*(?:is|of|=)\s*(\d{1,2})\s*(?:hrs?|hours?)\b/i.exec(txt))) { const h = +m[1]; if (h >= 4 && h <= 16) dayHours = String(h); }
+  // put the "time and a half" into an actual £/hr
+  if (!otRate && otMode && rate && (rateType === 'day' || rateType === 'half')) {
+    const dl = (+dayHours || +S.settings.dayHours || 10) / (rateType === 'half' ? 2 : 1);
+    otRate = String(r2(+rate / dl * { x1: 1, 'x1.5': 1.5, x2: 2 }[otMode]));
   }
 
   // venue
@@ -1059,12 +1191,11 @@ function parseEnquiry(e) {
   // who
   const fm = /^\s*"?([^"<]*?)"?\s*<([^>]+)>/.exec(e.from) || [null, '', e.from.trim()];
   const email = (fm[2] || '').toLowerCase(), dom = email.split('@')[1] || '';
-  let client = S.clients.find(c => (c.email || '').toLowerCase() === email || (c.cc || '').toLowerCase().includes(email));
-  if (!client && dom && !GENERIC.test(dom)) client = S.clients.find(c => (c.email || '').toLowerCase().endsWith('@' + dom));
+  const client = clientForEmail(email);
   const guess = client ? client.name : (!dom || GENERIC.test(dom) ? fm[1] || email : dom.split('.')[0].replace(/[-_]/g, ' ').replace(/\b\w/g, x => x.toUpperCase()));
 
   const title = e.subj.replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '').trim();
-  return { days: fd ? fd.days : null, mid: e.mid, id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
+  return { otRate, perDiem, dayHours, days: fd ? fd.days : null, mid: e.mid, id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
 }
 
 function possibleWork() {
@@ -1106,19 +1237,28 @@ function fillReply(tpl, p) {
   return String(tpl || '').replace(/\{name\}/g, /@/.test(first) ? 'there' : first).replace(/\{date\}/g, enqDateText(p))
     .replace(/\{me\}/g, (S.settings.name || S.settings.business || '').split(' ')[0] || '');
 }
-function jobFromEnquiry(p) {
-  let cid = p.clientId;
-  if (!cid) {
-    // new client from the sender
-    const c = { id: uid(), name: p.who, contact: p.from && p.from !== p.who ? p.from : '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry.' };
-    S.clients.push(c); save('clients'); cid = c.id;
+// find or make the company for an enquiry, and remember the person
+function ensureClient(p) {
+  let c = clientById(p.clientId) || clientForEmail(p.email);
+  if (!c) {
+    const dom = cleanDom(p.email);
+    c = { id: uid(), name: p.who, contact: '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry. Check the invoice email.', people: [],
+      domains: dom && !GENERIC.test(dom) ? dom : '' };
+    S.clients.push(c);
   }
+  addPerson(c, p.from && !/@/.test(p.from) ? p.from : '', p.email);
+  save('clients');
+  return c.id;
+}
+function jobFromEnquiry(p) {
+  const cid = ensureClient(p);
   const notes = [`From email: "${p.subj}" (${p.from || p.email}, ${fmtDate(p.mailDate)})`,
     p.days ? 'Days mentioned: ' + p.days.map(d => fmtDate(d).replace(/ \d{4}$/, '')).join(', ') : ''].filter(Boolean).join('\n');
   jobSheet({ id: uid(), clientId: cid, title: p.title.slice(0, 60), venue: p.venue, start: p.start, end: p.end || p.start,
     allDay: !p.call, call: p.call || '08:00', finish: p.finish || (p.call ? '' : '18:00'),
-    rate: p.rate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', status: 'pencil',
-    notes, thread: p.id, mid: p.mid });
+    rate: p.rate || (clientById(cid) || {}).dayRate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', status: 'pencil',
+    otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '',
+    notes, thread: p.id, mid: p.mid, bookerName: p.from && !/@/.test(p.from) ? p.from : '', bookerEmail: p.email });
 }
 function openThread(id) {
   const em = (S.settings.email || '').trim();
@@ -1144,6 +1284,7 @@ async function checkMail(loud) {
     const j = await callScript(st.scriptUrl, { token: st.scriptToken, scanEnquiries: 21 });
     if (!j.ok || !j.mails) throw new Error(j.error || 'needs update');
     S.enq.list = j.mails; S.enq.at = Date.now();
+    callScript(st.scriptUrl, { token: st.scriptToken, scanRemit: 30 }).then(r => { if (r.ok && r.mails) { S.pay.remit = r.mails; save('pay'); if ($('#sheet').hidden) render(); } }).catch(() => {});
     // forget dismissals for threads that have dropped out of the window
     const ids = new Set(j.mails.map(m => m.id));
     Object.keys(S.enq.seen).forEach(k => { if (!ids.has(k)) delete S.enq.seen[k]; });
@@ -1159,6 +1300,228 @@ async function checkMail(loud) {
   }
 }
 
+// ---------- chasing (all approve first) ----------
+const daysLate = inv => Math.max(0, Math.round((new Date(today() + 'T12:00') - new Date(inv.due + 'T12:00')) / 864e5));
+const lateFeeFor = t => t < 1000 ? 40 : t < 10000 ? 70 : 100;
+function chaseSheet(id) {
+  const inv = S.invoices.find(i => i.id === id); if (!inv) return;
+  const c = clientById(inv.clientId) || {}, st = S.settings, t = totals(inv).total, fee = lateFeeFor(t);
+  const body = String(st.chaseBody || '').replace(/\{(\w+)\}/g, (m, k) => ({ client: c.contact || c.name || 'there', number: inv.number, total: money(t), due: fmtDate(inv.due), days: daysLate(inv), name: st.name || st.business }[k] ?? m));
+  openSheet(`
+    ${head('Chase ' + esc(inv.number))}
+    <p class="hint">To ${esc(c.email || 'no invoice email set')}${c.cc ? ' · CC ' + esc(c.cc) : ''}. ${daysLate(inv)} days overdue${(inv.chased || []).length ? `, last chased ${fmtDate(inv.chased[inv.chased.length - 1])}` : ''}.</p>
+    <label>Subject<input id="chSubj" value="${esc(`Reminder: invoice ${inv.number} is overdue`)}"></label>
+    <label>Message<textarea id="chBody" rows="9">${esc(body)}</textarea></label>
+    ${st.lateFee ? `<label class="check"><input type="checkbox" id="chFee">Mention late payment compensation (${money(fee)})</label>
+      <p class="hint">Under the Late Payment of Commercial Debts (Interest) Act 1998 you can claim a fixed ${money(fee)} on a debt this size, plus interest. Only for business clients.</p>` : ''}
+    <label class="check"><input type="checkbox" id="chPdf" checked>Attach the invoice again</label>
+    <div class="actions"><button class="btn solid" data-act="chaseSend" data-id="${inv.id}">Send reminder</button></div>`, null, () => invoiceSheet(inv.id));
+}
+
+function stalePencils() {
+  const cut = Date.now() - (+S.settings.pencilDays || 5) * 864e5;
+  return S.jobs.filter(j => j.status === 'pencil' && j.start >= today() && (j.pencilAt || j.created || Date.now()) < cut && (j.nudgedAt || 0) < cut);
+}
+function pencilSheet(id) {
+  const j = S.jobs.find(x => x.id === id); if (!j) return;
+  const c = jobClient(j), to = j.bookerEmail || c.email || '';
+  const first = (j.bookerName || c.contact || '').split(' ')[0] || 'there';
+  const body = String(S.settings.pencilBody || '').replace(/\{name\}/g, first).replace(/\{date\}/g, jobRange(j).replace(/ \d{4}$/, ''))
+    .replace(/\{me\}/g, (S.settings.name || '').split(' ')[0]);
+  openSheet(`
+    ${head('Check in on this pencil')}
+    <p><b>${esc(c.name || 'Job')}</b> <span class="muted">${jobWhen(j)}</span></p>
+    <p class="hint">${j.thread ? 'Replies in the original email thread' : 'Emails ' + esc(to || 'nobody yet, add an email to the client')}.</p>
+    ${j.thread ? '' : `<label>Subject<input id="pnSubj" value="${esc(`Checking in: ${j.title || 'work'} ${jobRange(j)}`)}"></label>`}
+    <label>Message<textarea id="pnBody" rows="8">${esc(body)}</textarea></label>
+    <div class="actions"><button class="btn solid" data-act="pencilSend" data-id="${j.id}">Send</button></div>`);
+}
+
+// ---------- quotes from enquiries ----------
+let qd = null;
+function quoteSheet(p) {
+  const c = clientById(p.clientId) || clientForEmail(p.email) || {};
+  qd = { p, j: { clientId: c.id || '', title: p.title, venue: p.venue, start: p.start, end: p.end || p.start, allDay: !p.call, call: p.call || '', finish: p.finish || '',
+    rate: p.rate || c.dayRate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '' } };
+  openSheet(`
+    ${head('Quote')}
+    <p><b>${esc(p.who)}</b> <span class="muted">${enqDateText(p).replace(/^on /, '')}${p.call ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span></p>
+    <div class="grid2">
+      <label>Rate £<input id="qRate" type="number" inputmode="decimal" step="any" value="${esc(qd.j.rate)}"></label>
+      <label>Per<select id="qType">${[['day', 'Day'], ['half', 'Half day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${qd.j.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Per diem £/day<input id="qPd" type="number" inputmode="decimal" step="any" value="${esc(qd.j.perDiem)}"></label>
+      <label>Travel £<input id="qTravel" type="number" inputmode="decimal" step="any" value=""></label>
+    </div>
+    <div class="tots" id="qTots"></div>
+    <label>Notes on the quote<textarea id="qNotes" rows="2"></textarea></label>
+    <label>Email<textarea id="qBody" rows="7">${esc(fillReply(S.settings.quoteBody, p))}</textarea></label>
+    <div class="actions"><button class="btn solid" data-act="quoteSend">Send quote & pencil it in</button><button class="btn ghost" data-act="quotePdf">Preview PDF</button></div>`, () => {
+    const upd = () => {
+      Object.assign(qd.j, { rate: $('#qRate').value, rateType: $('#qType').value, perDiem: $('#qPd').value, travel: $('#qTravel').value });
+      const ls = jobLines(qd.j);
+      $('#qTots').innerHTML = ls.map(l => `<div><span class="small">${esc(l.desc.split(',')[0])}${l.qty !== 1 ? ' × ' + l.qty : ''}</span><span>${money(l.qty * l.rate)}</span></div>`).join('') +
+        `<div class="grand"><span>Total</span><span>${money(sum(ls.map(l => l.qty * l.rate)))}</span></div>`;
+    };
+    ['qRate', 'qType', 'qPd', 'qTravel'].forEach(id => $('#' + id).oninput = upd); $('#qType').onchange = upd; upd();
+  });
+}
+function quoteDoc() {
+  const st = S.settings, j = qd.j, dl = dayLen(j), ot = otRateOf(j);
+  const terms = (j.rateType === 'day' || j.rateType === 'half') && ot ? `Day rate covers ${dl} hours. Overtime after that is ${money(ot)} per hour.` : '';
+  return { id: uid(), kind: 'quote', number: (st.quotePrefix || 'Q-') + String(+st.nextQuote || 1).padStart(4, '0'), clientId: j.clientId,
+    date: today(), due: addDays(today(), +st.quoteValid || 14), items: jobLines(j), notes: [terms, $('#qNotes').value.trim()].filter(Boolean).join('\n'),
+    vatRate: st.vatReg ? +st.vatRate || 0 : 0 };
+}
+
+// ---------- mileage from jobs ----------
+const mileageDue = () => S.jobs.filter(j => j.status !== 'cancelled' && jobDone(j) && j.venue && !j.mileDone && jobEnd(j) >= addDays(today(), -90));
+let mj = null;
+async function mileSheet(id) {
+  mj = S.jobs.find(j => j.id === id); if (!mj) return;
+  const home = (S.settings.homeAddr || S.settings.address || '').replace(/\n/g, ', ').trim();
+  const trips = +mj.hotel ? 1 : jobDays(mj).length;
+  openSheet(`
+    ${head('Mileage')}
+    <p><b>${esc(jobClient(mj).name || 'Job')}</b> <span class="muted">${jobRange(mj)} · ${esc(mj.venue)}</span></p>
+    <div class="grid2">
+      <label>Miles each way<input id="mMiles" type="number" inputmode="decimal" step="any" placeholder="Working it out…"></label>
+      <label>Round trips<input id="mTrips" type="number" inputmode="numeric" value="${trips}"></label>
+    </div>
+    <p class="hint" id="mHint">${home ? 'From ' + esc(home) : 'Add your home address in Settings to work this out.'}</p>
+    <div class="tots" id="mTot"></div>
+    <div class="actions"><button class="btn solid" data-act="mileAdd">Add as expense</button><button class="btn ghost" data-act="mileSkip">Didn't drive</button></div>`, () => {
+    const upd = () => {
+      const mi = r2((+$('#mMiles').value || 0) * 2 * (+$('#mTrips').value || 0));
+      $('#mTot').innerHTML = `<div class="grand"><span>${mi} miles</span><span>${money(mi * R.mile1)}</span></div>`;
+    };
+    $('#mMiles').oninput = upd; $('#mTrips').oninput = upd; upd();
+  });
+  if (!home || !S.settings.scriptUrl) return;
+  try {
+    const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, distance: { from: home, to: mj.venue } });
+    if (!$('#mMiles')) return;
+    if (!j.ok) throw new Error(j.error || 'no route');
+    $('#mMiles').value = j.miles; $('#mHint').textContent = `From ${home} to ${j.to}, by road.`;
+    $('#mMiles').dispatchEvent(new Event('input'));
+  } catch (e) { if ($('#mHint')) $('#mHint').textContent = /Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to work out distances. Type the miles in.' : "Couldn't work it out (" + e.message + '). Type the miles in.'; }
+}
+
+// ---------- overdue list for the daily email ----------
+let odKey = '', odT = null;
+function syncOverdue() {
+  clearTimeout(odT);
+  odT = setTimeout(() => {
+    const st = S.settings; if (!st.scriptUrl) return;
+    const list = S.invoices.filter(i => i.status === 'sent').map(i => ({ n: i.number, c: (clientById(i.clientId) || {}).name || '', amt: totals(i).total, due: i.due }));
+    const key = JSON.stringify([st.overdueEmail, st.email, list]);
+    if (key === odKey) return;
+    odKey = key;
+    callScript(st.scriptUrl, { token: st.scriptToken, titheOverdue: { on: !!st.overdueEmail, email: st.email, list } }).catch(() => { odKey = ''; });
+  }, 1500);
+}
+
+// ---------- payments: monzo + remittance emails ----------
+const normRef = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+function paymentMatches() {
+  const sent = S.invoices.filter(i => i.status === 'sent');
+  if (!sent.length) return [];
+  const out = [], used = new Set();
+  const sameAmt = amt => sent.filter(i => Math.abs(totals(i).total - amt) < 0.01);
+  (S.pay.list || []).forEach(t => {
+    if (S.pay.seen[t.id]) return;
+    const ref = normRef(t.ref + ' ' + t.name), nm = normRef(t.name);
+    let best = null, why = '';
+    for (const i of sent) {
+      if (used.has(i.id)) continue;
+      const num = normRef(i.number), amtOk = Math.abs(totals(i).total - t.amt) < 0.01;
+      const c = clientById(i.clientId) || {};
+      const word = (c.name || '').split(/\s+/).map(normRef).find(w => w.length >= 4);
+      const nameOk = !!word && nm.includes(word);
+      if (num.length >= 3 && ref.includes(num)) { best = i; why = amtOk ? 'amount and reference match' : `reference says ${i.number}`; break; }
+      if (amtOk && nameOk) { best = i; why = 'amount and name match'; }
+      else if (amtOk && !best && sameAmt(t.amt).length === 1) { best = i; why = 'same amount'; }
+    }
+    if (best) { used.add(best.id); out.push({ id: t.id, at: t.at, amt: t.amt, from: t.name || 'Someone', inv: best, why, src: 'Monzo' }); }
+  });
+  (S.pay.remit || []).forEach(r => {
+    if (S.pay.seen[r.id]) return;
+    const txt = normRef(r.subj + ' ' + r.body);
+    const inv = sent.find(i => !used.has(i.id) && normRef(i.number).length >= 4 && txt.includes(normRef(i.number)));
+    if (inv) { used.add(inv.id); out.push({ id: r.id, at: r.date, amt: null, from: String(r.from).replace(/<.*>/, '').replace(/"/g, '').trim(), inv, why: `their email mentions ${inv.number}`, src: 'email' }); }
+  });
+  return out;
+}
+async function checkPay(loud) {
+  const st = S.settings;
+  if (!st.monzoOn || !st.scriptUrl) { if (loud) toast('Connect Monzo in Settings first'); return; }
+  try {
+    const j = await callScript(st.scriptUrl, { token: st.scriptToken, monzoPayments: 45 });
+    if (!j.ok) throw new Error(j.error || 'Monzo check failed');
+    S.pay.list = j.payments || []; S.pay.at = Date.now(); S.pay.err = ''; if (j.connectedAt) S.pay.connectedAt = j.connectedAt;
+    save('pay'); if ($('#sheet').hidden) render();
+    if (loud) { const n = paymentMatches().length; toast(n ? `${n} payment${n === 1 ? '' : 's'} to check` : 'No new payments matching your invoices'); }
+  } catch (e) {
+    S.pay.err = e.message; save('pay'); if ($('#sheet').hidden) render();
+    if (loud) toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update for Monzo' : e.message, 7000);
+  }
+}
+
+// ---------- earnings ----------
+function earningsCard() {
+  const td = today(), months = [];
+  for (let i = 11; i >= 0; i--) { const d = new Date(td.slice(0, 7) + '-15T12:00'); d.setMonth(d.getMonth() - i); months.push(iso(d).slice(0, 7)); }
+  const paid = S.invoices.filter(i => i.status === 'paid' && i.paidAt);
+  const by = months.map(m => sum(paid.filter(i => i.paidAt.startsWith(m)).map(i => totals(i).sub)));
+  const max = Math.max(...by, 1);
+  const ty = yearData(taxYearOf(td)), perC = {};
+  ty.incInv.forEach(i => { perC[i.clientId] = (perC[i.clientId] || 0) + totals(i).sub; });
+  const top = Object.entries(perC).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const live = S.jobs.filter(j => j.status !== 'cancelled' && !j.invoiceId && jobEnd(j) >= td);
+  const conf = live.filter(j => j.status === 'confirmed' && j.start <= addDays(td, 90)), pen = live.filter(j => j.status === 'pencil');
+  if (!paid.length && !live.length) return '';
+  return `<div class="card"><h3>Earnings</h3>
+    <div class="bars">${by.map((v, i) => `<div class="bar" title="${money(v)}"><i style="height:${Math.round(v / max * 100)}%"></i><span>${new Date(months[i] + '-15T12:00').toLocaleDateString('en-GB', { month: 'narrow' })}</span></div>`).join('')}</div>
+    <p class="small muted" style="margin-top:6px">Paid in the last 12 months: <b>${money(sum(by))}</b></p>
+    <div class="stats" style="margin-top:10px">${stat('Booked, next 90 days', money(sum(conf.map(jobAmount))))}${stat('Pencilled', money(sum(pen.map(jobAmount))))}</div>
+    ${top.length ? `<div class="sec" style="margin-top:14px">Top clients ${tyLabel(ty.y)}</div>${top.map(([cid, v]) => `<div class="row spread small" style="padding:4px 0"><span>${esc((clientById(cid) || {}).name || 'Unknown')}</span><span class="amt">${money(v)}</span></div>`).join('')}` : ''}
+  </div>`;
+}
+
+// ---------- companies: domains + people ----------
+const cleanDom = d => String(d || '').toLowerCase().replace(/^.*@/, '').replace(/^www\./, '').trim();
+function domainsOf(c) {
+  const ds = [...String(c.domains || '').split(/[\s,;]+/), (c.email || '').split('@')[1], ...(c.people || []).map(p => (p.email || '').split('@')[1])];
+  return [...new Set(ds.map(cleanDom).filter(d => d && d.includes('.') && !GENERIC.test(d)))];
+}
+// who is this email from? person first, then any of the company's domains (subdomains count)
+function clientForEmail(email) {
+  email = String(email || '').toLowerCase().trim();
+  if (!email) return null;
+  const dom = cleanDom(email);
+  return S.clients.find(c => (c.people || []).some(p => (p.email || '').toLowerCase() === email) || (c.email || '').toLowerCase() === email || (c.cc || '').toLowerCase().split(/[\s,;]+/).includes(email))
+    || (dom && !GENERIC.test(dom) ? S.clients.find(c => domainsOf(c).some(d => dom === d || dom.endsWith('.' + d))) : null) || null;
+}
+function addPerson(c, name, email) {
+  email = String(email || '').toLowerCase().trim();
+  if (!email) return;
+  c.people = c.people || [];
+  if (!c.people.some(p => p.email.toLowerCase() === email)) c.people.push({ name: name || '', email });
+  const dom = cleanDom(email);
+  if (dom && !GENERIC.test(dom) && !domainsOf({ domains: c.domains }).includes(dom) && !(c.email || '').toLowerCase().endsWith('@' + dom)) c.domains = [c.domains, dom].filter(Boolean).join(', ');
+}
+function mergeClients(fromId, intoId) {
+  const a = clientById(fromId), b = clientById(intoId);
+  if (!a || !b || a === b) return;
+  S.jobs.forEach(j => { if (j.clientId === fromId) j.clientId = intoId; });
+  S.invoices.forEach(i => { if (i.clientId === fromId) i.clientId = intoId; });
+  b.domains = [...new Set([...domainsOf({ domains: b.domains }), ...domainsOf(a)])].join(', ');
+  (a.people || []).forEach(p => addPerson(b, p.name, p.email));
+  if (a.email && a.email !== b.email) addPerson(b, a.contact || '', a.email);
+  ['address', 'dayRate', 'dayHours', 'otRate'].forEach(k => { if (!b[k] && a[k]) b[k] = a[k]; });
+  S.clients = S.clients.filter(c => c.id !== fromId);
+  save('clients'); save('jobs'); save('invoices'); queueJobSync();
+}
+
 // ---------- clients ----------
 let cc = null, ccAfter = null;
 function clientSheet(id, after, back) {
@@ -1168,18 +1531,41 @@ function clientSheet(id, after, back) {
   openSheet(`
     ${head(id ? esc(cc.name) : 'New client')}
     <label>Company / name<input id="cName" value="${esc(cc.name)}" autocomplete="organization"></label>
-    <label>Contact person<input id="cContact" value="${esc(cc.contact)}" placeholder="Used in the email greeting"></label>
-    <label>Email (invoices go here)<input id="cEmail" type="email" inputmode="email" value="${esc(cc.email)}" placeholder="accounts@company.co.uk"></label>
-    <label>CC<input id="cCc" value="${esc(cc.cc)}" placeholder="Optional. Comma separated"></label>
+    <label>Invoice email (accounts)<input id="cEmail" type="email" inputmode="email" value="${esc(cc.email)}" placeholder="accounts@company.co.uk"></label>
+    <p class="hint">Invoices and payment reminders only go here.</p>
+    <label>Accounts contact name<input id="cContact" value="${esc(cc.contact)}" placeholder="Used in the invoice email greeting"></label>
+    <label>CC on invoices<input id="cCc" value="${esc(cc.cc)}" placeholder="Optional. Comma separated"></label>
+    <label>Email domains<input id="cDoms" value="${esc(cc.domains || '')}" placeholder="e.g. company.co.uk, parentcompany.com"></label>
+    <p class="hint">Anyone emailing from these counts as this client. Subdomains count too.</p>
+    <div class="sec">People</div>
+    <div id="cPeople"></div>
+    <div class="grid2"><input id="cPName" placeholder="Name"><input id="cPEmail" type="email" inputmode="email" placeholder="Email"></div>
+    <div class="actions" style="margin-top:6px"><button class="btn ghost sm" data-act="addPerson">+ Add person</button></div>
+    <p class="hint">People who book you. Added automatically when you take a job from their email. Replies about jobs go to them, not accounts.</p>
     <label>Address<textarea id="cAddr" rows="3">${esc(cc.address)}</textarea></label>
-    <label>Notes<textarea id="cNotes" rows="2" placeholder="Private. Day rate, PO rules, etc">${esc(cc.notes)}</textarea></label>
+    <div class="grid3" style="grid-template-columns:1fr 1fr 1fr">
+      <label>Day rate £<input id="cRate" type="number" inputmode="decimal" step="any" value="${esc(cc.dayRate || '')}" placeholder="${esc(S.settings.dayRate || '')}"></label>
+      <label>Day hours<input id="cDayH" type="number" inputmode="decimal" step="any" value="${esc(cc.dayHours || '')}" placeholder="${esc(S.settings.dayHours || 10)}"></label>
+      <label>OT £/hr<input id="cOt" type="number" inputmode="decimal" step="any" value="${esc(cc.otRate || '')}" placeholder="auto"></label>
+    </div>
+    <p class="hint">Blank = your usual rates from Settings.</p>
+    <label>Notes<textarea id="cNotes" rows="2" placeholder="Private. PO rules, who to invoice, etc">${esc(cc.notes)}</textarea></label>
     <div class="actions">
       <button class="btn solid" data-act="saveClient">Save</button>
       ${id ? '<button class="btn ghost" data-act="invForClient">New invoice</button>' : ''}
       ${id ? '<button class="btn ghost danger" data-act="delClient">Delete</button>' : ''}
     </div>
+    ${id && S.clients.length > 1 ? `<div class="sec">Merge</div><p class="hint">Same company under another name? Move it into this one: its jobs, invoices, people and domains come across.</p>
+      <div class="row"><select id="cMerge" style="flex:1;margin:0"><option value="">Pick a client…</option>${S.clients.filter(c => c.id !== cc.id).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+      <button class="btn ghost sm" data-act="mergeClient">Merge in</button></div>` : ''}
     ${used.length ? `<div class="sec">Invoices</div>${[...used].sort((a, b) => b.date.localeCompare(a.date)).map(invRow).join('')}` : ''}
-  `, null, back || (after ? () => invoiceSheet(cur) : null));
+  `, () => drawPeople(), back || (after ? () => invoiceSheet(cur) : null));
+}
+function drawPeople() {
+  const el = $('#cPeople'); if (!el) return;
+  el.innerHTML = (cc.people || []).length ? cc.people.map((p, i) => `<div class="item" style="cursor:default;padding:8px 0"><div><b>${esc(p.name || p.email)}</b>
+    <div class="mono muted" style="text-transform:none">${esc(p.email)}</div></div><button class="x sm" data-act="rmPerson" data-i="${i}" aria-label="Remove">✕</button></div>`).join('')
+    : '<div class="empty">Nobody yet.</div>';
 }
 
 // ---------- expenses ----------
@@ -1363,8 +1749,22 @@ const SET_FIELDS = [
   ['vatReg', 'VAT registered', 'check'], ['vatRate', 'VAT rate %', 'number'], ['vatNo', 'VAT number'],
   ['#Work calendar', 'Jobs from the Work tab go into a Google Calendar of their own. Uses the same Google script as email.'],
   ['workCal', 'Put my work in Google Calendar', 'check'], ['workCalName', 'Calendar name'],
-  ['dayRate', 'Usual day rate £', 'number', 'Filled in for you on new jobs.'],
+  ['dayRate', 'Usual day rate £', 'number', 'Filled in for you on new jobs. Clients can have their own.'],
+  ['dayHours', 'Hours in a standard day', 'number', 'Anything past this on a day rate counts as overtime.'],
+  ['otMode', 'Overtime', 'select', [['x1.5', 'Time and a half'], ['x1', 'Straight time'], ['x2', 'Double time'], ['fixed', 'A set £ per hour'], ['none', 'No overtime']]],
+  ['otRate', 'Overtime £/hr (if set rate)', 'number'],
+  ['homeAddr', 'Home address for mileage', 'text', 'Where you drive from. Blank = your address above.'],
   ['scanMail', 'Look for possible work in my email', 'check'],
+  ['#Chasing', 'Nothing is ever sent without you pressing Send.'],
+  ['overdueEmail', 'Email me a daily list of overdue payments (9am)', 'check', 'Goes to your email above.'],
+  ['lateFee', 'Offer the late payment fee line when chasing', 'check'],
+  ['chaseBody', 'Payment reminder', 'textarea', '{client} {number} {total} {due} {days} {name}'],
+  ['pencilDays', 'Suggest chasing a pencil after (days)', 'number'],
+  ['pencilBody', 'Pencil check-in', 'textarea', '{name} {date} {me}'],
+  ['#Quotes'],
+  ['quotePrefix', 'Quote number prefix'], ['nextQuote', 'Next quote number', 'number'], ['quoteValid', 'Quotes valid for (days)', 'number'],
+  ['quoteBody', 'Quote email', 'textarea', '{name} {date} {me}'],
+  ['#Replies to enquiries'],
   ['replyYes', '"I\'m free" reply', 'textarea'], ['replyNo', '"Can\'t do it" reply', 'textarea', '{name} = their first name, {date} = the dates, {me} = your first name.'],
   ['#Email sending', 'Paste your Google mail script URL and token (see README). Leave blank to use the share sheet instead. Templates can use {number} {client} {total} {due} {date} {name} {business}.'],
   ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'], ['bccSelf', 'BCC me a copy', 'check'],
@@ -1377,7 +1777,7 @@ function settingsSheet() {
     if (k[0] === '#') return `<div class="sec">${k.slice(1)}</div>${label ? `<p class="hint">${esc(label)}</p>` : ''}`;
     const v = st[k];
     if (type === 'check') return `<label class="check"><input type="checkbox" id="s_${k}" ${v ? 'checked' : ''}>${label}</label>`;
-    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${/^(body|reply)/.test(k) ? 6 : 3}">${esc(v)}</textarea></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
+    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${/^(body|reply|chase|pencil|quote)/.test(k) ? 6 : 3}">${esc(v)}</textarea></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
     if (type === 'select') return `<label>${label}<select id="s_${k}">${extra.map(([o, t]) => `<option value="${o}" ${v === o ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     return `<label>${label}<input id="s_${k}" type="${type}" ${type === 'number' ? 'inputmode="decimal" step="any"' : ''} value="${esc(v)}"></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
   };
@@ -1386,6 +1786,14 @@ function settingsSheet() {
     ${SET_FIELDS.map(f).join('')}
     <div class="actions"><button class="btn ghost" data-act="testMail">Test mail script</button><button class="btn ghost" data-act="syncWork">Sync work calendar now</button></div>
     <div class="actions"><button class="btn solid" data-act="saveSettings">Save settings</button></div>
+    <div class="sec">Monzo</div>
+    <p class="hint">Lets Tithe see money coming into your Monzo account and match it to invoices. Read only, it can't move money. Setup steps are in the README.</p>
+    <p class="hint">Redirect URL to give Monzo: <b style="word-break:break-all">${esc(st.scriptUrl || 'set up the Google script first')}</b></p>
+    <label>Monzo client ID<input id="mzId" value="${esc(st.monzoId || '')}" placeholder="oauth2client_…"></label>
+    <label>Monzo client secret<input id="mzSecret" placeholder="${st.monzoId ? 'Already saved in your Google script' : 'mnzconf…'}"></label>
+    <div class="actions"><button class="btn ghost" data-act="mzConnect">1. Connect</button><button class="btn ghost" data-act="mzAccounts">2. Pick account</button><button class="btn ghost" data-act="mzCheck">Check payments</button></div>
+    <div id="mzList"></div>
+    <p class="hint">${st.monzoOn ? `Using ${esc(st.monzoAcc || 'your account')}. ${S.pay.connectedAt ? `Re-approve by ${fmtDate(iso(new Date(S.pay.connectedAt + 90 * 864e5)))}.` : ''}` : 'Not connected.'}</p>
     <div class="sec">Backup</div>
     <p class="hint">Everything lives on this phone only. Export a backup now and then and keep it somewhere safe.</p>
     <div class="actions">
@@ -1411,7 +1819,7 @@ const blobToData = b => new Promise(res => { const r = new FileReader(); r.onloa
 async function exportBackup() {
   const receipts = {};
   for (const k of await db.keys('receipts')) { const b = await db.get('receipts', k); if (b) receipts[k] = await blobToData(b); }
-  const data = { app: 'tithe', v: 1, at: new Date().toISOString(), settings: S.settings, clients: S.clients, invoices: S.invoices, expenses: S.expenses, jobs: S.jobs, enq: { seen: S.enq.seen }, receipts };
+  const data = { app: 'tithe', v: 1, at: new Date().toISOString(), settings: S.settings, clients: S.clients, invoices: S.invoices, expenses: S.expenses, jobs: S.jobs, enq: { seen: S.enq.seen }, pay: { seen: S.pay.seen }, receipts };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `tithe-backup-${today()}.json`);
 }
 
@@ -1424,8 +1832,8 @@ function importBackup() {
     try { d = JSON.parse(await f.text()); } catch (e) { toast('That file isn\'t a backup'); return; }
     if (d.app !== 'tithe') { toast('That file isn\'t a Tithe backup'); return; }
     if (!await ask(`Restore the backup from ${fmtDate((d.at || '').slice(0, 10))}?\nThis replaces everything on this phone.`, 'Restore')) return;
-    S.settings = { ...DEFAULTS, ...d.settings }; S.clients = d.clients || []; S.invoices = d.invoices || []; S.expenses = d.expenses || []; S.jobs = d.jobs || []; S.enq = { at: 0, list: [], seen: {}, ...(d.enq || {}) };
-    await Promise.all(['settings', 'clients', 'invoices', 'expenses', 'jobs', 'enq'].map(save));
+    S.settings = { ...DEFAULTS, ...d.settings }; S.clients = d.clients || []; S.invoices = d.invoices || []; S.expenses = d.expenses || []; S.jobs = d.jobs || []; S.enq = { at: 0, list: [], seen: {}, ...(d.enq || {}) }; S.pay = { at: 0, list: [], remit: [], seen: {}, ...(d.pay || {}) };
+    await Promise.all(['settings', 'clients', 'invoices', 'expenses', 'jobs', 'enq', 'pay'].map(save));
     await db.clear('receipts');
     for (const [k, url] of Object.entries(d.receipts || {})) await db.put('receipts', k, await (await fetch(url)).blob());
     closeSheet(true); render(); toast('Restored');
@@ -1511,6 +1919,21 @@ const ACTS = {
   newClient: () => clientSheet(),
   openClient: d => clientSheet(d.id),
   invForClient: () => invoiceSheet(blankInvoice(cc.id)),
+  addPerson: () => {
+    const n = $('#cPName').value.trim(), e = $('#cPEmail').value.trim();
+    if (!emailOk(e)) { toast('That email looks wrong'); return; }
+    addPerson(cc, n, e); $('#cPName').value = ''; $('#cPEmail').value = '';
+    $('#cDoms').value = cc.domains || ''; drawPeople();
+  },
+  rmPerson: d => { cc.people.splice(+d.i, 1); drawPeople(); },
+  mergeClient: async () => {
+    const from = clientById($('#cMerge').value); if (!from) { toast('Pick one to merge in'); return; }
+    if (!await ask(`Merge ${from.name} into ${cc.name}?\nIts jobs, invoices, people and domains move across and ${from.name} is removed.`, 'Merge')) return;
+    // keep anything typed in this sheet first
+    ACTS.saveClient(true);
+    mergeClients(from.id, cc.id);
+    clientSheet(cc.id); render(); toast('Merged');
+  },
   pickDay: d => { selDay = d.d; render(); },
   calMove: d => { const [y, m] = calMonth.split('-').map(Number), dt = new Date(y, m - 1 + +d.d, 1); calMonth = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}`; selDay = calMonth === today().slice(0, 7) ? today() : `${calMonth}-01`; render(); },
   calToday: (d, el, e) => { e.preventDefault(); calMonth = today().slice(0, 7); selDay = today(); render(); },
@@ -1520,6 +1943,8 @@ const ACTS = {
     readJob();
     if (!cj.clientId || !clientById(cj.clientId)) { toast('Who is it for?'); return; }
     if (!cj.allDay && (!cj.call || !cj.finish)) { toast('Add call and finish times, or tick All day'); return; }
+    if (!cj.created) cj.created = Date.now();
+    if (cj.status === 'pencil' && !cj.pencilAt) cj.pencilAt = Date.now();
     const i = S.jobs.findIndex(j => j.id === cj.id);
     i < 0 ? S.jobs.push({ ...cj }) : (S.jobs[i] = { ...cj });
     if (cj.thread && (!S.enq.seen[cj.thread] || typeof S.enq.seen[cj.thread] !== 'object')) { S.enq.seen[cj.thread] = { st: 'added', job: cj.id, mid: cj.mid || '' }; save('enq'); }
@@ -1541,6 +1966,109 @@ const ACTS = {
     jobFromEnquiry(p);
     toast('Check the details, then Save');
   },
+  enqQuote: d => { const p = possibleWork().find(x => x.id === d.id); if (p) quoteSheet(p); },
+  quotePdf: async () => { const q = quoteDoc(); if (!q.clientId) { q.clientId = ensureClient(qd.p); qd.j.clientId = q.clientId; } (await buildPdf(q)).save(q.number + '.pdf'); },
+  quoteSend: async (d, btn) => {
+    const p = qd.p;
+    qd.j.clientId = qd.j.clientId || ensureClient(p);
+    const q = quoteDoc(), body = $('#qBody').value.trim();
+    if (!q.items.length || !(+qd.j.rate)) { toast('Put a rate in first'); return; }
+    busy(btn, 'Sending…');
+    try {
+      const doc = await buildPdf(q);
+      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body, pdf: doc.output('datauristring').split(',').pop(), filename: q.number + '.pdf' } });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+    } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send quotes' : 'Not sent. ' + e.message, 7000); return; }
+    S.settings.nextQuote = (+S.settings.nextQuote || 1) + 1; save('settings');
+    jobFromEnquiry({ ...p, clientId: qd.j.clientId, rate: qd.j.rate, rateType: qd.j.rateType, perDiem: qd.j.perDiem });
+    if (+qd.j.travel) { cj.travel = qd.j.travel; }
+    cj.notes = [cj.notes, `Quoted ${q.number}: ${money(sum(q.items.map(l => l.qty * l.rate)))}`].filter(Boolean).join('\n');
+    $('#jNotes').value = cj.notes;
+    toast('Quote sent. Check the job, then Save');
+  },
+  chase: d => chaseSheet(d.id),
+  chaseSend: async (d, btn) => {
+    const inv = S.invoices.find(i => i.id === d.id), c = clientById(inv.clientId) || {}, st = S.settings;
+    if (!c.email) { toast('Add an invoice email to ' + (c.name || 'the client') + ' first'); return; }
+    let body = $('#chBody').value.trim();
+    if ($('#chFee') && $('#chFee').checked) {
+      const fee = `Please note that under the Late Payment of Commercial Debts (Interest) Act 1998, I'm entitled to claim ${money(lateFeeFor(totals(inv).total))} fixed compensation and statutory interest on this overdue amount.`;
+      const k = body.lastIndexOf('\n\nThanks');
+      body = k > 0 ? body.slice(0, k) + '\n\n' + fee + body.slice(k) : body + '\n\n' + fee;
+    }
+    busy(btn, 'Sending…');
+    try {
+      const pdf = $('#chPdf').checked ? (await buildPdf(inv)).output('datauristring').split(',').pop() : '';
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: c.email, cc: c.cc || '', subject: $('#chSubj').value, body, fromName: st.business || st.name, replyTo: st.email, pdf, filename: inv.number + '.pdf' } });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+    } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send reminders' : 'Not sent. ' + e.message, 7000); return; }
+    inv.chased = [...(inv.chased || []), today()]; save('invoices');
+    closeSheet(true); render(); toast('Reminder sent to ' + c.email);
+  },
+  pencilChase: d => pencilSheet(d.id),
+  pencilLater: d => { const j = S.jobs.find(x => x.id === d.id); if (j) { j.nudgedAt = Date.now(); save('jobs'); render(); } },
+  pencilSend: async (d, btn) => {
+    const j = S.jobs.find(x => x.id === d.id), c = jobClient(j), st = S.settings, body = $('#pnBody').value.trim();
+    busy(btn, 'Sending…');
+    try {
+      const r = j.thread ? await callScript(st.scriptUrl, { token: st.scriptToken, replyEnquiry: { id: j.thread, body } })
+        : await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: j.bookerEmail || c.email, subject: $('#pnSubj').value, body, fromName: st.business || st.name, replyTo: st.email } });
+      if (!r.ok) throw new Error(r.error || 'Script said no');
+    } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update' : 'Not sent. ' + e.message, 7000); return; }
+    j.nudgedAt = Date.now(); save('jobs'); closeSheet(true); render(); toast('Sent');
+  },
+  mileOpen: d => mileSheet(d.id),
+  mileSkip: () => { mj.mileDone = 'skip'; save('jobs'); closeSheet(true); render(); },
+  mileAdd: () => {
+    const each = +$('#mMiles').value, trips = +$('#mTrips').value;
+    if (!(each > 0) || !(trips > 0)) { toast('How far, and how many trips?'); return; }
+    const total = r2(each * 2 * trips);
+    const e = { id: uid(), date: mj.start, supplier: `${mj.venue} (${trips} round trip${trips === 1 ? '' : 's'})`, cat: 'mileage', miles: total, amount: r2(total * R.mile1), vat: '',
+      notes: `${jobClient(mj).name || 'Job'}, ${jobRange(mj)}`, hasReceipt: false };
+    S.expenses.push(e); save('expenses');
+    mj.mileDone = e.id; save('jobs');
+    closeSheet(true); render(); toast(`${total} miles added to expenses`);
+  },
+  payYes: d => {
+    const inv = S.invoices.find(i => i.id === d.inv); if (!inv) return;
+    inv.status = 'paid'; inv.paidAt = d.at || today(); S.pay.seen[d.id] = 'paid';
+    save('invoices'); save('pay'); render(); toast(`${inv.number} marked paid`);
+  },
+  payNo: d => { S.pay.seen[d.id] = 'no'; save('pay'); render(); },
+  mzConnect: async () => {
+    const st = readSettings(); S.settings = { ...st, monzoId: $('#mzId').value.trim() }; save('settings');
+    if (!st.scriptUrl) { toast('Set up the Google script first'); return; }
+    const id = $('#mzId').value.trim(), secret = $('#mzSecret').value.trim();
+    if (!id) { toast('Paste your Monzo client ID'); return; }
+    try {
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, monzoSetup: { clientId: id, clientSecret: secret, redirect: st.scriptUrl } });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+      $('#mzSecret').value = '';
+      window.open(j.url, '_blank');
+      toast('Log in to Monzo, tap the link they email you, then approve in the Monzo app', 8000);
+    } catch (e) { toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update for Monzo' : e.message, 7000); }
+  },
+  mzAccounts: async () => {
+    const st = S.settings;
+    try {
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, monzoAccounts: 1 });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+      const lab = t => ({ uk_business: 'Business', uk_retail: 'Personal', uk_retail_joint: 'Joint' }[t] || t);
+      $('#mzList').innerHTML = j.accounts.length ? j.accounts.map(a => `<div class="item" style="cursor:default"><div><b>${lab(a.type)}</b> <span class="muted">${esc(a.desc || a.name || a.id)}</span></div>
+        <button class="btn ${a.id === j.picked ? 'solid' : 'ghost'} sm" data-act="mzUse" data-id="${esc(a.id)}" data-l="${esc(lab(a.type) + ' account')}">${a.id === j.picked ? 'Using' : 'Use this'}</button></div>`).join('')
+        : '<div class="empty">No accounts found.</div>';
+    } catch (e) { toast(e.message, 7000); }
+  },
+  mzUse: async d => {
+    const st = S.settings;
+    try {
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, monzoUse: d.id });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+      Object.assign(S.settings, { monzoOn: true, monzoAcc: d.l }); save('settings');
+      toast('Using your ' + d.l); ACTS.mzAccounts(); checkPay(false);
+    } catch (e) { toast(e.message, 7000); }
+  },
+  mzCheck: () => { toast('Checking Monzo…'); checkPay(true); },
   enqYes: d => { const p = possibleWork().find(x => x.id === d.id); if (p) replySheet(p, true); },
   enqNo: d => { const p = possibleWork().find(x => x.id === d.id); if (p) replySheet(p, false); },
   replySend: async (d, btn) => {
@@ -1567,16 +2095,19 @@ const ACTS = {
   },
   fuSkip: d => { const sn = S.enq.seen[d.id], e = (S.enq.list || []).find(x => x.id === d.id); if (sn && e) { sn.mid = e.mid; save('enq'); render(); } },
   syncWork: () => { S.settings = readSettings(); save('settings'); syncJobs(true); },
-  saveClient: () => {
+  saveClient: keepOpen => {
     cc.name = $('#cName').value.trim(); cc.contact = $('#cContact').value.trim();
     cc.email = $('#cEmail').value.trim(); cc.cc = $('#cCc').value.trim();
     cc.address = $('#cAddr').value.trim(); cc.notes = $('#cNotes').value.trim();
+    cc.dayRate = $('#cRate').value; cc.dayHours = $('#cDayH').value; cc.otRate = $('#cOt').value;
+    cc.domains = domainsOf({ domains: $('#cDoms').value }).join(', ');
     if (!cc.name) { toast('Needs a name'); return; }
     if (cc.email && !emailOk(cc.email)) { toast('That email looks wrong'); return; }
     if (cc.cc && !cc.cc.split(',').every(emailOk)) { toast('A CC address looks wrong'); return; }
     const i = S.clients.findIndex(c => c.id === cc.id);
     i < 0 ? S.clients.push(cc) : (S.clients[i] = cc);
     save('clients');
+    if (keepOpen === true) return true;
     const after = ccAfter; ccAfter = null;
     closeSheet(true); render(); toast('Saved');
     if (after) after(cc);
@@ -1659,6 +2190,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet
   render();
   const mailDue = () => S.settings.scanMail && S.settings.scriptUrl && Date.now() - (S.enq.at || 0) > 30 * 60e3;
   if (mailDue()) setTimeout(() => checkMail(false), 1200);
+  const payDue = () => S.settings.monzoOn && S.settings.scriptUrl && Date.now() - (S.pay.at || 0) > 30 * 60e3;
+  if (payDue()) setTimeout(() => checkPay(false), 2000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && payDue()) checkPay(false); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && mailDue()) checkMail(false); });
   // ask chrome not to bin our data when space is low
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

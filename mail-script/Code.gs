@@ -1,5 +1,5 @@
 // ritual syntax helper. lives at script.google.com
-// tithe: sends invoices + puts work in a calendar. grimoire: grabs recipe pages. rite: calendar reminders + morning email
+// tithe: invoices, work calendar, enquiries, monzo payments, overdue email. grimoire: recipe pages. rite: reminders + morning email
 // change TOKEN to something long and random, then paste the same thing into the app settings
 const TOKEN = 'CHANGE-ME-to-something-long-and-random';
 
@@ -10,7 +10,9 @@ function authorise() {
   GmailApp.getAliases();
   UrlFetchApp.fetch('https://www.google.com', { muteHttpExceptions: true });
   CalendarApp.getDefaultCalendar();
+  Maps.newDirectionFinder();
   morningTrigger(7);
+  overdueTrigger();
 }
 
 function doPost(e) {
@@ -23,6 +25,14 @@ function doPost(e) {
     if (d.riteEvents) return out({ ok: true, events: riteEvents(d.riteEvents) });
     if (d.scanEnquiries) return out({ ok: true, mails: scanEnquiries(d.scanEnquiries) });
     if (d.replyEnquiry) return out(replyEnquiry(d.replyEnquiry));
+    if (d.sendPlain) return out(sendPlain(d.sendPlain));
+    if (d.distance) return out(distance(d.distance));
+    if (d.scanRemit) return out({ ok: true, mails: scanRemit(d.scanRemit) });
+    if (d.titheOverdue) { PropertiesService.getScriptProperties().setProperty('titheOverdue', JSON.stringify(d.titheOverdue).slice(0, 8500)); return out({ ok: true }); }
+    if (d.monzoSetup) return out(monzoSetup(d.monzoSetup));
+    if (d.monzoAccounts) return out(monzoAccounts());
+    if (d.monzoUse) { PropertiesService.getScriptProperties().setProperty('mzAccount', d.monzoUse); return out({ ok: true }); }
+    if (d.monzoPayments) return out(monzoPayments(d.monzoPayments));
     if (d.titheJobs) return out({ ok: true, synced: workCalendar(d.titheJobs.cal, d.titheJobs.items || []) });
     if (!d.to || !d.pdf) return out({ ok: false, error: 'Missing email or PDF' });
 
@@ -173,8 +183,148 @@ function replyEnquiry(r) {
   const me = Session.getEffectiveUser().getEmail().toLowerCase();
   const msgs = th.getMessages().filter(function (m) { return m.getFrom().toLowerCase().indexOf(me) < 0; });
   const m = msgs.length ? msgs[msgs.length - 1] : th.getMessages()[th.getMessageCount() - 1];
-  m.reply(String(r.body || '').slice(0, 5000));
+  const opts = {};
+  if (r.pdf) opts.attachments = [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.filename || 'quote.pdf')];
+  m.reply(String(r.body || '').slice(0, 5000), opts);
   return { ok: true };
+}
+
+// plain email, optional pdf. used for chasers
+function sendPlain(r) {
+  if (!r.to) return { ok: false, error: 'No email address' };
+  const opts = { name: r.fromName || '' };
+  if (r.cc) opts.cc = r.cc;
+  if (r.replyTo) opts.replyTo = r.replyTo;
+  if (r.pdf) opts.attachments = [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.filename || 'invoice.pdf')];
+  GmailApp.sendEmail(r.to, r.subject || '', String(r.body || ''), opts);
+  return { ok: true };
+}
+
+// driving miles one way, via google maps
+function distance(r) {
+  const d = Maps.newDirectionFinder().setOrigin(r.from).setDestination(r.to).setMode(Maps.DirectionFinder.Mode.DRIVING).getDirections();
+  if (!d.routes || !d.routes.length) return { ok: false, error: 'Couldn\'t find a route there' };
+  const leg = d.routes[0].legs[0];
+  return { ok: true, miles: Math.round(leg.distance.value / 1609.34 * 10) / 10, to: leg.end_address };
+}
+
+// remittance / payment-sent emails, tithe matches invoice numbers
+function scanRemit(days) {
+  days = Math.min(+days || 30, 60);
+  const q = 'newer_than:' + days + 'd -in:sent -in:spam (remittance OR "payment advice" OR "has been paid" OR "payment has been" OR "payment sent" OR "paid today" OR "we have paid" OR "transfer" OR "BACS")';
+  const out = [];
+  GmailApp.search(q, 0, 40).forEach(function (th) {
+    const m = th.getMessages()[th.getMessageCount() - 1];
+    out.push({ id: th.getId(), mid: m.getId(), subj: th.getFirstMessageSubject() || '', from: m.getFrom(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: m.getPlainBody().slice(0, 2000) });
+  });
+  return out;
+}
+
+// ---- overdue email, 9am daily ----
+function overdueTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'overdueDaily') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('overdueDaily').timeBased().atHour(9).everyDays(1).inTimezone(TZ).create();
+}
+
+function overdueDaily() {
+  const raw = PropertiesService.getScriptProperties().getProperty('titheOverdue');
+  if (!raw) return;
+  const d = JSON.parse(raw);
+  if (!d.on || !d.email) return;
+  const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  const late = (d.list || []).filter(function (i) { return i.due < today; });
+  if (!late.length) return;
+  const days = function (due) { return Math.round((new Date(today) - new Date(due)) / 86400000); };
+  const gbp = function (n) { return '£' + Number(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ','); };
+  const total = late.reduce(function (a, i) { return a + (+i.amt || 0); }, 0);
+  const body = late.sort(function (a, b) { return a.due.localeCompare(b.due); }).map(function (i) {
+    return i.n + '  ' + i.c + '  ' + gbp(i.amt) + '  (' + days(i.due) + ' day' + (days(i.due) === 1 ? '' : 's') + ' overdue)';
+  }).join('\n') + '\n\nTotal overdue: ' + gbp(total) + '\n\nChase them from Tithe: https://ritualsyntax.github.io/tithe/';
+  GmailApp.sendEmail(d.email, late.length + ' payment' + (late.length === 1 ? '' : 's') + ' overdue · ' + gbp(total), body, { name: 'Tithe' });
+}
+
+// ---- monzo ----
+const MONZO = 'https://api.monzo.com';
+function mzProps() { return PropertiesService.getScriptProperties(); }
+
+function monzoSetup(m) {
+  const p = mzProps();
+  if (m.clientId) p.setProperty('mzId', m.clientId.trim());
+  if (m.clientSecret) p.setProperty('mzSecret', m.clientSecret.trim());
+  if (m.redirect) p.setProperty('mzRedirect', m.redirect.trim());
+  if (!p.getProperty('mzId') || !p.getProperty('mzSecret')) return { ok: false, error: 'Missing Monzo client ID or secret' };
+  const state = Utilities.getUuid();
+  p.setProperty('mzState', state);
+  return { ok: true, url: 'https://auth.monzo.com/?client_id=' + encodeURIComponent(p.getProperty('mzId')) +
+    '&redirect_uri=' + encodeURIComponent(p.getProperty('mzRedirect')) + '&response_type=code&state=' + state };
+}
+
+// monzo's magic link lands here
+function monzoCallback(e) {
+  const p = mzProps();
+  if (!e.parameter.state || e.parameter.state !== p.getProperty('mzState')) return page('That link has expired', 'Start again from Tithe → Settings → Connect Monzo.');
+  const r = UrlFetchApp.fetch(MONZO + '/oauth2/token', { method: 'post', muteHttpExceptions: true, payload: {
+    grant_type: 'authorization_code', client_id: p.getProperty('mzId'), client_secret: p.getProperty('mzSecret'),
+    redirect_uri: p.getProperty('mzRedirect'), code: e.parameter.code } });
+  const j = JSON.parse(r.getContentText() || '{}');
+  if (!j.access_token) return page('Monzo said no', String(j.message || r.getContentText()));
+  mzSave(j);
+  p.setProperty('mzConnected', String(Date.now()));
+  return page('Connected to Monzo', 'Now open the Monzo app and approve access when it asks. Then go back to Tithe and pick your business account in Settings.');
+}
+
+function mzSave(j) {
+  const p = mzProps();
+  p.setProperty('mzAccess', j.access_token);
+  if (j.refresh_token) p.setProperty('mzRefresh', j.refresh_token);
+  p.setProperty('mzExp', String(Date.now() + ((+j.expires_in || 21600) - 120) * 1000));
+}
+
+function mzToken() {
+  const p = mzProps();
+  if (+p.getProperty('mzExp') > Date.now()) return p.getProperty('mzAccess');
+  if (!p.getProperty('mzRefresh')) throw new Error('Monzo isn\'t connected. Connect it in Tithe settings.');
+  const r = UrlFetchApp.fetch(MONZO + '/oauth2/token', { method: 'post', muteHttpExceptions: true, payload: {
+    grant_type: 'refresh_token', client_id: p.getProperty('mzId'), client_secret: p.getProperty('mzSecret'), refresh_token: p.getProperty('mzRefresh') } });
+  const j = JSON.parse(r.getContentText() || '{}');
+  if (!j.access_token) throw new Error('Monzo connection has expired. Reconnect it in Tithe settings.');
+  mzSave(j);
+  return j.access_token;
+}
+
+function mzGet(path) {
+  const r = UrlFetchApp.fetch(MONZO + path, { headers: { Authorization: 'Bearer ' + mzToken() }, muteHttpExceptions: true });
+  const code = r.getResponseCode(), j = JSON.parse(r.getContentText() || '{}');
+  if (code === 403) throw new Error('Monzo needs approving in the Monzo app (or the 90 days are up). Reconnect from Tithe settings.');
+  if (code >= 400) throw new Error(j.message || ('Monzo error ' + code));
+  return j;
+}
+
+function monzoAccounts() {
+  try {
+    const j = mzGet('/accounts');
+    return { ok: true, picked: mzProps().getProperty('mzAccount') || '', accounts: (j.accounts || []).filter(function (a) { return !a.closed; }).map(function (a) {
+      return { id: a.id, type: a.type, desc: a.description || '', name: (a.owners && a.owners[0] && a.owners[0].preferred_name) || '' };
+    }) };
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
+}
+
+// money coming in to the picked account
+function monzoPayments(days) {
+  const p = mzProps(), acc = p.getProperty('mzAccount');
+  if (!acc) return { ok: false, error: 'Pick your Monzo account in Tithe settings first' };
+  try {
+    const since = new Date(Date.now() - Math.min(+days || 45, 85) * 86400000).toISOString();
+    const j = mzGet('/transactions?account_id=' + encodeURIComponent(acc) + '&since=' + encodeURIComponent(since) + '&limit=100');
+    return { ok: true, connectedAt: +p.getProperty('mzConnected') || 0, payments: (j.transactions || []).filter(function (t) { return t.amount > 0 && !t.decline_reason; }).map(function (t) {
+      return { id: t.id, amt: t.amount / 100, at: String(t.created).slice(0, 10), name: (t.counterparty && t.counterparty.name) || '', ref: [t.description, t.notes].filter(Boolean).join(' ') };
+    }) };
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
+}
+
+function page(title, msg) {
+  return HtmlService.createHtmlOutput('<meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#000;color:#f2f2f2;font:16px Georgia,serif;padding:30px">' +
+    '<h2 style="color:#ff1a1a">' + title + '</h2><p>' + msg + '</p></body>').setTitle(title);
 }
 
 function killEvent(cal, id) {
@@ -204,7 +354,8 @@ function riteMorning() {
   GmailApp.sendEmail(d.email, subj, body, { name: 'Rite' });
 }
 
-function doGet() {
+function doGet(e) {
+  if (e && e.parameter && e.parameter.code) return monzoCallback(e);
   return out({ ok: true, note: 'helper is up' });
 }
 
