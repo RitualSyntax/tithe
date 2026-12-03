@@ -41,11 +41,12 @@ const DEFAULTS = {
   otherIncome: 0, basis: 'cash',
   vatReg: false, vatRate: 20, vatNo: '',
   scriptUrl: '', scriptToken: '', bccSelf: true,
+  workCal: true, workCalName: 'Work', dayRate: '',
   subject: 'Invoice {number} from {business}',
   body: 'Hi {client},\n\nPlease find attached invoice {number} for {total}, due by {due}.\n\nThanks,\n{name}'
 };
 
-const S = { settings: { ...DEFAULTS }, clients: [], invoices: [], expenses: [] };
+const S = { settings: { ...DEFAULTS }, clients: [], invoices: [], expenses: [], jobs: [] };
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -101,6 +102,7 @@ const PX = {
   invoices: ['.######..', '.#....##.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#.##..#.', '.#######.'],
   clients: ['...###...', '..#...#..', '..#...#..', '...###...', '.........', '..#####..', '.#.....#.', '#.......#', '#########'],
   expenses: ['.#######.', '.#.....#.', '.#.##..#.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#..##.#.', '.#.#.#.#.', '.##.#.##.'],
+  work: ['.#.....#.', '#########', '#.......#', '#.#.#.#.#', '#.......#', '#.#.###.#', '#...###.#', '#.......#', '#########'],
   tax: ['..#####..', '.#.....#.', '#...##..#', '#..#....#', '#.####..#', '#..#....#', '#.#####.#', '.#.....#.', '..#####..'],
   gear: ['...#.#...', '.#.###.#.', '..#####..', '.###.###.', '..##.##..', '.###.###.', '..#####..', '.#.###.#.', '...#.#...']
 };
@@ -134,7 +136,7 @@ const db = {
 const save = k => db.put('kv', k, S[k]).catch(e => toast('Save failed: ' + e.message, 5000));
 
 async function load() {
-  for (const k of ['clients', 'invoices', 'expenses']) S[k] = (await db.get('kv', k)) || [];
+  for (const k of ['clients', 'invoices', 'expenses', 'jobs']) S[k] = (await db.get('kv', k)) || [];
   S.settings = { ...DEFAULTS, ...((await db.get('kv', 'settings')) || {}) };
 }
 
@@ -200,8 +202,8 @@ const yearSelect = () => `<select data-change="year">${yearsWithData().map(y =>
   `<option value="${y}" ${y === viewYear ? 'selected' : ''}>Tax year ${tyLabel(y)}</option>`).join('')}</select>`;
 
 // ---------- views ----------
-let tab = 'home', invFilter = 'all', viewYear = taxYearOf(today());
-const TABS = [['home', 'Home'], ['invoices', 'Invoices'], ['clients', 'Clients'], ['expenses', 'Expenses'], ['tax', 'Tax']];
+let tab = 'home', invFilter = 'all', viewYear = taxYearOf(today()), calMonth = today().slice(0, 7), selDay = today();
+const TABS = [['home', 'Home'], ['work', 'Work'], ['invoices', 'Invoices'], ['clients', 'Clients'], ['expenses', 'Expenses'], ['tax', 'Tax']];
 
 function render() {
   $('#tabs').innerHTML = TABS.map(([k, l]) =>
@@ -251,6 +253,8 @@ const VIEWS = {
         </div>
         ${t.income ? `<p class="small muted" style="margin-top:10px">Set aside about <b class="red">${pct}%</b> of each payment for the taxman.</p>` : ''}
       </div>
+      ${(() => { const nx = sortJobs(S.jobs.filter(j => j.status !== 'cancelled' && jobEnd(j) >= today()))[0];
+        return nx ? `<div class="card"><h3>Next job</h3>${jobRow(nx)}</div>` : ''; })()}
       <div class="card"><h3>Owed to you</h3>
         <div class="stats">${stat('Outstanding', money(sum(owed.map(i => totals(i).total))))}
           ${stat('Overdue', `${overdue.length} · ${money(sum(overdue.map(i => totals(i).total)))}`, overdue.length ? 'red' : '')}</div>
@@ -258,6 +262,42 @@ const VIEWS = {
       <div class="card"><h3>Recent invoices</h3>
         ${recent.length ? recent.map(invRow).join('') : '<div class="empty">Nothing yet. It is waiting.</div>'}
       </div>`;
+  },
+
+  work() {
+    const td = today(), [y, m] = calMonth.split('-').map(Number);
+    const first = `${calMonth}-01`, daysIn = new Date(y, m, 0).getDate();
+    const lead = (new Date(first + 'T12:00').getDay() + 6) % 7; // monday first
+    const live = S.jobs.filter(j => j.status !== 'cancelled');
+    const onDay = d => live.filter(j => j.start <= d && jobEnd(j) >= d);
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push('<span></span>');
+    for (let n = 1; n <= daysIn; n++) {
+      const d = `${calMonth}-${pad(n)}`, js = onDay(d);
+      const cls = [d === td ? 'td' : '', d === selDay ? 'sel' : '', js.length ? (js.some(j => j.status !== 'pencil') ? 'job' : 'pen') : ''].join(' ');
+      cells.push(`<button class="cd ${cls}" data-act="pickDay" data-d="${d}">${n}</button>`);
+    }
+    const monthName = new Date(first + 'T12:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    const monthJobs = live.filter(j => j.start <= `${calMonth}-31` && jobEnd(j) >= first);
+    const workDays = new Set(); monthJobs.forEach(j => jobDays(j).forEach(d => { if (d.startsWith(calMonth)) workDays.add(d); }));
+    const dayJobs = sortJobs(onDay(selDay));
+    const ready = readyToInvoice();
+    const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td)).slice(0, 6);
+    return `
+      <div class="card cal">
+        <div class="row spread"><button class="btn ghost sm" data-act="calMove" data-d="-1">‹</button>
+          <b>${monthName}</b><button class="btn ghost sm" data-act="calMove" data-d="1">›</button></div>
+        <div class="cgrid">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(d => `<span class="mono muted">${d}</span>`).join('')}${cells.join('')}</div>
+        <p class="small muted" style="margin-top:8px">${workDays.size} day${workDays.size === 1 ? '' : 's'} booked · ${money(sum(monthJobs.map(jobAmount)))} this month${calMonth !== td.slice(0, 7) ? ` · <a href="#" data-act="calToday" class="red">Back to today</a>` : ''}</p>
+      </div>
+      <div class="card"><div class="row spread"><h3 style="margin:0">${fmtDate(selDay)}</h3>
+        <button class="btn solid sm" data-act="newJob" data-d="${selDay}">+ Add job</button></div>
+        <div style="margin-top:6px">${dayJobs.length ? dayJobs.map(jobRow).join('') : '<div class="empty">Free.</div>'}</div></div>
+      ${ready.length ? `<div class="card warn"><h3>Ready to invoice</h3>${ready.map(r => `
+        <div class="item" data-act="jobsToInv" data-c="${r.clientId}"><div><b>${esc(r.name)}</b>
+          <div class="mono muted">${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} done, not invoiced</div></div>
+          <div class="right"><div class="amt">${money(r.amt)}</div><span class="tag sent">Invoice</span></div></div>`).join('')}</div>` : ''}
+      <div class="card"><h3>Coming up</h3>${upcoming.length ? upcoming.map(jobRow).join('') : '<div class="empty">Nothing booked. Tap a day to add a job.</div>'}</div>`;
   },
 
   invoices() {
@@ -490,6 +530,10 @@ function checkInv() {
 function storeInv() {
   const i = S.invoices.findIndex(x => x.id === cur.id);
   cur.items = cur.items.map(l => ({ desc: String(l.desc).trim(), qty: +l.qty || 0, rate: +l.rate || 0 }));
+  if (cur._jobs) {
+    S.jobs.forEach(j => { if (cur._jobs.includes(j.id)) { j.invoiceId = cur.id; j.status = 'done'; } });
+    delete cur._jobs; save('jobs');
+  }
   if (i < 0) {
     S.invoices.push(structuredClone(cur));
     // bump the counter past whatever number got used
@@ -642,9 +686,157 @@ async function deliver(inv, c) {
   return 'mailto';
 }
 
+// ---------- work / jobs ----------
+const JOB_STATUS = [['pencil', 'Pencilled'], ['confirmed', 'Confirmed'], ['done', 'Done'], ['cancelled', 'Cancelled']];
+const jobEnd = j => j.end && j.end >= j.start ? j.end : j.start;
+function jobDays(j) { const out = []; for (let d = j.start; d <= jobEnd(j) && out.length < 366; d = addDays(d, 1)) out.push(d); return out; }
+function jobHours(j) {
+  if (j.allDay || !j.call || !j.finish) return 0;
+  const [a, b] = [j.call, j.finish].map(t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; });
+  return ((b - a + 1440) % 1440 || 1440) / 60;
+}
+function jobAmount(j) {
+  const r = +j.rate || 0, n = jobDays(j).length;
+  if (j.rateType === 'hour') return r2(r * jobHours(j) * n);
+  if (j.rateType === 'fixed') return r2(r);
+  return r2(r * n);
+}
+// done = marked done, or confirmed and already finished
+const jobDone = j => j.status === 'done' || (j.status === 'confirmed' && jobEnd(j) < today());
+const sortJobs = a => a.sort((x, y) => x.start.localeCompare(y.start) || (x.call || '').localeCompare(y.call || ''));
+// 1–2 Dec 2026 / 30 Nov – 2 Dec 2026
+function jobRange(j) {
+  const a = j.start, b = jobEnd(j);
+  if (a === b) return fmtDate(a);
+  const [da, ma, ya] = fmtDate(a).split(' '), [db_, mb, yb] = fmtDate(b).split(' ');
+  if (ya === yb && ma === mb) return `${da}–${db_} ${mb} ${yb}`;
+  if (ya === yb) return `${da} ${ma} – ${db_} ${mb} ${yb}`;
+  return `${fmtDate(a)} – ${fmtDate(b)}`;
+}
+function jobWhen(j) {
+  return jobRange(j) + (j.allDay ? '' : ` · ${j.call || '?'}–${j.finish || '?'}`);
+}
+function jobRow(j) {
+  const c = clientById(j.clientId), st = j.invoiceId ? 'invoiced' : jobDone(j) && j.status !== 'done' ? 'done' : j.status;
+  return `<div class="item" data-act="openJob" data-id="${j.id}">
+    <div><b>${esc(c ? c.name : 'No client')}</b>${j.title ? ` <span class="muted">${esc(j.title)}</span>` : ''}
+      <div class="mono muted">${jobWhen(j)}${j.venue ? ' · ' + esc(j.venue) : ''}</div></div>
+    <div class="right"><div class="amt">${+j.rate ? money(jobAmount(j)) : ''}</div><span class="tag ${{ pencil: 'draft', confirmed: 'sent', done: 'paid', invoiced: 'paid', cancelled: 'overdue' }[st]}">${st === 'pencil' ? 'pencil' : st}</span></div>
+  </div>`;
+}
+function readyToInvoice() {
+  const by = {};
+  S.jobs.filter(j => jobDone(j) && !j.invoiceId && +j.rate).forEach(j => (by[j.clientId] = by[j.clientId] || []).push(j));
+  return Object.entries(by).map(([cid, jobs]) => ({ clientId: cid, name: (clientById(cid) || {}).name || 'No client', jobs: sortJobs(jobs), amt: sum(jobs.map(jobAmount)) }));
+}
+
+let cj = null;
+function jobSheet(arg, date) {
+  const last = S.jobs.length ? S.jobs[S.jobs.length - 1] : null;
+  cj = arg && typeof arg === 'object' ? arg : arg ? { ...S.jobs.find(j => j.id === arg) } : {
+    id: uid(), clientId: last ? last.clientId : (S.clients.length === 1 ? S.clients[0].id : ''), title: '', venue: '',
+    start: date || today(), end: date || today(), allDay: false, call: '08:00', finish: '18:00',
+    rate: S.settings.dayRate || '', rateType: 'day', status: 'confirmed', notes: ''
+  };
+  const isNew = !S.jobs.some(j => j.id === cj.id);
+  const opts = [...S.clients].sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === cj.clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const inv = cj.invoiceId && S.invoices.find(i => i.id === cj.invoiceId);
+  openSheet(`
+    ${head(isNew ? 'New job' : 'Job')}
+    <label>Who for<select id="jClient">${cj.clientId ? '' : '<option value="">Pick a client</option>'}${opts}<option value="__new">+ New client</option></select></label>
+    <label>What<input id="jTitle" value="${esc(cj.title)}" placeholder="e.g. LED tech, video op, show call"></label>
+    <label>Where<input id="jVenue" value="${esc(cj.venue)}" placeholder="Venue or address"></label>
+    <div class="grid2">
+      <label>From<input id="jStart" type="date" value="${cj.start}"></label>
+      <label>To<input id="jEnd" type="date" value="${jobEnd(cj)}"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="jAll" ${cj.allDay ? 'checked' : ''}>All day (no set times)</label>
+    <div class="grid2" id="jTimes" ${cj.allDay ? 'hidden' : ''}>
+      <label>Call time<input id="jCall" type="time" value="${cj.call || ''}"></label>
+      <label>Finish<input id="jFinish" type="time" value="${cj.finish || ''}"></label>
+    </div>
+    <div class="grid2">
+      <label>Rate £<input id="jRate" type="number" inputmode="decimal" step="any" value="${esc(cj.rate)}"></label>
+      <label>Per<select id="jType">${[['day', 'Day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${cj.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div>
+    <p class="hint" id="jSum"></p>
+    <label>Status<select id="jStatus">${JOB_STATUS.map(([k, l]) => `<option value="${k}" ${cj.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label>Notes<textarea id="jNotes" rows="2" placeholder="Contact on the day, parking, kit, PO number">${esc(cj.notes)}</textarea></label>
+    ${inv ? `<p class="hint">On invoice <a href="#" data-act="openInv" data-id="${inv.id}" class="red">${esc(inv.number)}</a>.</p>` : ''}
+    <div class="actions">
+      <button class="btn solid" data-act="saveJob">Save</button>
+      ${isNew ? '' : '<button class="btn ghost" data-act="dupJob">Copy to another day</button><button class="btn ghost danger" data-act="delJob">Delete</button>'}
+    </div>
+  `, () => {
+    const upd = () => {
+      readJob();
+      const n = jobDays(cj).length, h = jobHours(cj);
+      $('#jSum').textContent = `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${+cj.rate ? ` · ${money(jobAmount(cj))}` : ''}`;
+    };
+    $('#jAll').onchange = () => { $('#jTimes').hidden = $('#jAll').checked; upd(); };
+    $('#jStart').onchange = () => { if ($('#jEnd').value < $('#jStart').value) $('#jEnd').value = $('#jStart').value; upd(); };
+    ['jEnd', 'jCall', 'jFinish', 'jRate', 'jType'].forEach(id => $('#' + id).oninput = upd);
+    $('#jType').onchange = upd;
+    $('#jClient').onchange = e => { if (e.target.value === '__new') { readJob(); clientSheet(null, c => { cj.clientId = c.id; jobSheet(cj); }, () => jobSheet(cj)); } };
+    upd();
+  });
+}
+function readJob() {
+  const v = $('#jClient').value;
+  if (v !== '__new') cj.clientId = v;
+  Object.assign(cj, {
+    title: $('#jTitle').value.trim(), venue: $('#jVenue').value.trim(),
+    start: $('#jStart').value || today(), end: $('#jEnd').value || $('#jStart').value || today(),
+    allDay: $('#jAll').checked, call: $('#jCall').value, finish: $('#jFinish').value,
+    rate: $('#jRate').value, rateType: $('#jType').value, status: $('#jStatus').value, notes: $('#jNotes').value.trim()
+  });
+  if (cj.end < cj.start) cj.end = cj.start;
+}
+
+function invoiceFromJobs(clientId) {
+  const jobs = readyToInvoice().find(r => r.clientId === clientId);
+  if (!jobs) return;
+  const inv = blankInvoice(clientId);
+  inv.items = jobs.jobs.map(j => {
+    const days = jobDays(j).length, what = [j.title || 'Work', j.venue].filter(Boolean).join(', ');
+    const when = jobRange(j);
+    if (j.rateType === 'hour') return { desc: `${what}, ${when}`, qty: r2(jobHours(j) * days), rate: +j.rate };
+    if (j.rateType === 'fixed') return { desc: `${what}, ${when}`, qty: 1, rate: +j.rate };
+    return { desc: `${what}, ${when}`, qty: days, rate: +j.rate };
+  });
+  inv._jobs = jobs.jobs.map(j => j.id);
+  invoiceSheet(inv);
+}
+
+// push work to google calendar through the helper script
+let jobSyncT = null;
+function queueJobSync() { clearTimeout(jobSyncT); jobSyncT = setTimeout(() => syncJobs(false), 2000); }
+async function syncJobs(loud) {
+  const st = S.settings;
+  if (!st.scriptUrl) { if (loud) toast('Set up the Google script first (Settings)'); return; }
+  const lo = addDays(today(), -60), hi = addDays(today(), 400), items = [];
+  S.jobs.filter(j => st.workCal && j.status !== 'cancelled' && jobEnd(j) >= lo && j.start <= hi).forEach(j => {
+    const c = clientById(j.clientId);
+    const title = `${j.status === 'pencil' ? '(Pencil) ' : ''}${c ? c.name : 'Work'}${j.title ? ' – ' + j.title : ''}`;
+    const desc = [j.title, +j.rate ? `${money(+j.rate)} per ${j.rateType === 'fixed' ? 'job' : j.rateType}` : '', j.notes].filter(Boolean).join('\n');
+    if (j.allDay || !j.call) items.push({ id: j.id, t: title, sd: j.start, ed: addDays(jobEnd(j), 1), all: true, loc: j.venue, desc });
+    else jobDays(j).forEach(d => {
+      const ed = j.finish && j.finish <= j.call ? addDays(d, 1) : d;
+      items.push({ id: j.id + '_' + d, t: title, s: `${d}T${j.call}`, e: `${ed}T${j.finish || j.call}`, loc: j.venue, desc });
+    });
+  });
+  try {
+    const j = await (await fetch(st.scriptUrl, { method: 'POST', body: JSON.stringify({ token: st.scriptToken, titheJobs: { cal: st.workCalName || 'Work', items: items.slice(0, 300) } }) })).json();
+    if (!j.ok) throw new Error(j.error || 'Script said no');
+    if (loud) toast(`Calendar synced · ${j.synced} event${j.synced === 1 ? '' : 's'}`);
+  } catch (e) {
+    toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the work calendar update (see README)' : 'Calendar sync failed: ' + e.message, 5000);
+  }
+}
+
 // ---------- clients ----------
 let cc = null, ccAfter = null;
-function clientSheet(id, after) {
+function clientSheet(id, after, back) {
   cc = id ? { ...clientById(id) } : { id: uid(), name: '', contact: '', email: '', cc: '', address: '', notes: '' };
   ccAfter = after || null;
   const used = S.invoices.filter(i => i.clientId === cc.id);
@@ -662,7 +854,7 @@ function clientSheet(id, after) {
       ${id ? '<button class="btn ghost danger" data-act="delClient">Delete</button>' : ''}
     </div>
     ${used.length ? `<div class="sec">Invoices</div>${[...used].sort((a, b) => b.date.localeCompare(a.date)).map(invRow).join('')}` : ''}
-  `, null, after ? () => invoiceSheet(cur) : null);
+  `, null, back || (after ? () => invoiceSheet(cur) : null));
 }
 
 // ---------- expenses ----------
@@ -844,6 +1036,9 @@ const SET_FIELDS = [
   ['otherIncome', 'Other taxable income this tax year', 'number', 'PAYE salary etc. It uses up your tax-free allowance first, so the estimate is right.'],
   ['basis', 'Count income', 'select', [['cash', 'When paid (cash basis, the default)'], ['accruals', 'When invoiced (traditional)']]],
   ['vatReg', 'VAT registered', 'check'], ['vatRate', 'VAT rate %', 'number'], ['vatNo', 'VAT number'],
+  ['#Work calendar', 'Jobs from the Work tab go into a Google Calendar of their own. Uses the same Google script as email.'],
+  ['workCal', 'Put my work in Google Calendar', 'check'], ['workCalName', 'Calendar name'],
+  ['dayRate', 'Usual day rate £', 'number', 'Filled in for you on new jobs.'],
   ['#Email sending', 'Paste your Google mail script URL and token (see README). Leave blank to use the share sheet instead. Templates can use {number} {client} {total} {due} {date} {name} {business}.'],
   ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'], ['bccSelf', 'BCC me a copy', 'check'],
   ['subject', 'Subject'], ['body', 'Message', 'textarea']
@@ -889,7 +1084,7 @@ const blobToData = b => new Promise(res => { const r = new FileReader(); r.onloa
 async function exportBackup() {
   const receipts = {};
   for (const k of await db.keys('receipts')) { const b = await db.get('receipts', k); if (b) receipts[k] = await blobToData(b); }
-  const data = { app: 'tithe', v: 1, at: new Date().toISOString(), settings: S.settings, clients: S.clients, invoices: S.invoices, expenses: S.expenses, receipts };
+  const data = { app: 'tithe', v: 1, at: new Date().toISOString(), settings: S.settings, clients: S.clients, invoices: S.invoices, expenses: S.expenses, jobs: S.jobs, receipts };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `tithe-backup-${today()}.json`);
 }
 
@@ -902,8 +1097,8 @@ function importBackup() {
     try { d = JSON.parse(await f.text()); } catch (e) { toast('That file isn\'t a backup'); return; }
     if (d.app !== 'tithe') { toast('That file isn\'t a Tithe backup'); return; }
     if (!await ask(`Restore the backup from ${fmtDate((d.at || '').slice(0, 10))}?\nThis replaces everything on this phone.`, 'Restore')) return;
-    S.settings = { ...DEFAULTS, ...d.settings }; S.clients = d.clients || []; S.invoices = d.invoices || []; S.expenses = d.expenses || [];
-    await Promise.all(['settings', 'clients', 'invoices', 'expenses'].map(save));
+    S.settings = { ...DEFAULTS, ...d.settings }; S.clients = d.clients || []; S.invoices = d.invoices || []; S.expenses = d.expenses || []; S.jobs = d.jobs || [];
+    await Promise.all(['settings', 'clients', 'invoices', 'expenses', 'jobs'].map(save));
     await db.clear('receipts');
     for (const [k, url] of Object.entries(d.receipts || {})) await db.put('receipts', k, await (await fetch(url)).blob());
     closeSheet(true); render(); toast('Restored');
@@ -981,12 +1176,36 @@ const ACTS = {
   },
   delInv: async () => {
     if (!await ask(`Delete ${cur.number}? Can't undo.`, 'Delete')) return;
-    S.invoices = S.invoices.filter(i => i.id !== cur.id); save('invoices'); closeSheet(true); render();
+    S.invoices = S.invoices.filter(i => i.id !== cur.id); save('invoices');
+    S.jobs.forEach(j => { if (j.invoiceId === cur.id) delete j.invoiceId; }); save('jobs');
+    closeSheet(true); render();
   },
 
   newClient: () => clientSheet(),
   openClient: d => clientSheet(d.id),
   invForClient: () => invoiceSheet(blankInvoice(cc.id)),
+  pickDay: d => { selDay = d.d; render(); },
+  calMove: d => { const [y, m] = calMonth.split('-').map(Number), dt = new Date(y, m - 1 + +d.d, 1); calMonth = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}`; selDay = calMonth === today().slice(0, 7) ? today() : `${calMonth}-01`; render(); },
+  calToday: (d, el, e) => { e.preventDefault(); calMonth = today().slice(0, 7); selDay = today(); render(); },
+  newJob: d => jobSheet(null, d.d),
+  openJob: d => jobSheet(d.id),
+  saveJob: () => {
+    readJob();
+    if (!cj.clientId || !clientById(cj.clientId)) { toast('Who is it for?'); return; }
+    if (!cj.allDay && (!cj.call || !cj.finish)) { toast('Add call and finish times, or tick All day'); return; }
+    const i = S.jobs.findIndex(j => j.id === cj.id);
+    i < 0 ? S.jobs.push({ ...cj }) : (S.jobs[i] = { ...cj });
+    save('jobs'); queueJobSync();
+    selDay = cj.start; calMonth = cj.start.slice(0, 7);
+    closeSheet(true); tab = tab === 'home' ? 'home' : 'work'; render(); toast('Saved');
+  },
+  dupJob: () => { readJob(); const n = { ...cj, id: uid(), status: cj.status === 'done' ? 'confirmed' : cj.status }; delete n.invoiceId; n.start = n.end = addDays(jobEnd(cj), 1); jobSheet(n); toast('Pick the new date'); },
+  delJob: async () => {
+    if (!await ask('Delete this job? It comes off your calendar too.', 'Delete')) return;
+    S.jobs = S.jobs.filter(j => j.id !== cj.id); save('jobs'); queueJobSync(); closeSheet(true); render();
+  },
+  jobsToInv: d => invoiceFromJobs(d.c),
+  syncWork: () => syncJobs(true),
   saveClient: () => {
     cc.name = $('#cName').value.trim(); cc.contact = $('#cContact').value.trim();
     cc.email = $('#cEmail').value.trim(); cc.cc = $('#cCc').value.trim();

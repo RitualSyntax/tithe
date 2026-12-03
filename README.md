@@ -32,6 +32,16 @@ If you edit the script later, use **Deploy → Manage deployments → Edit → N
 
 If you don't set up a script, **Complete & send** opens the Android share sheet with the PDF attached instead, and the client's email is copied so you can paste it in.
 
+## Work calendar
+
+The **Work** tab has a month calendar. Tap a day, then **+ Add job**, and fill in who it's for, what, where, dates, call and finish times, and your rate. Pencilled jobs show as dashed days, confirmed ones as solid red.
+
+- Jobs go into a **Work** calendar in your Google Calendar automatically. Timed jobs remind you an hour before call time, and pencilled ones are marked "(Pencil)".
+- When a job's finished, it shows under **Ready to invoice**. Tap it and the invoice fills itself in with one line per job.
+- Your usual day rate and the calendar name are in Settings.
+
+This needs the latest `mail-script/Code.gs` (paste it in, put your token back, then Deploy → Manage deployments → New version).
+
 ## How things work
 
 - **Invoice numbers** count up automatically (`INV-0001`...). Change the prefix in settings, e.g. `RS-`.

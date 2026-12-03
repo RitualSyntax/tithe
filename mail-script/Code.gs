@@ -1,5 +1,5 @@
 // ritual syntax helper. lives at script.google.com
-// tithe: sends invoices from your gmail. grimoire: grabs recipe pages. rite: calendar reminders + morning email
+// tithe: sends invoices + puts work in a calendar. grimoire: grabs recipe pages. rite: calendar reminders + morning email
 // change TOKEN to something long and random, then paste the same thing into the app settings
 const TOKEN = 'CHANGE-ME-to-something-long-and-random';
 
@@ -21,6 +21,7 @@ function doPost(e) {
     if (d.fetchRecipe) return out(recipePage(d.fetchRecipe));
     if (d.rite) return out(riteSave(d.rite));
     if (d.riteEvents) return out({ ok: true, events: riteEvents(d.riteEvents) });
+    if (d.titheJobs) return out({ ok: true, synced: workCalendar(d.titheJobs.cal, d.titheJobs.items || []) });
     if (!d.to || !d.pdf) return out({ ok: false, error: 'Missing email or PDF' });
 
     const pdf = Utilities.newBlob(Utilities.base64Decode(d.pdf), 'application/pdf', d.filename || 'invoice.pdf');
@@ -111,6 +112,34 @@ function riteEvents(days) {
     });
   });
   return out.sort(function (a, b) { return a.s.localeCompare(b.s); }).slice(0, 250);
+}
+
+// tithe work diary -> its own calendar. items are either all day (sd/ed, ed exclusive) or timed (s/e)
+function workCalendar(name, items) {
+  name = String(name || 'Work').slice(0, 60);
+  const p = PropertiesService.getScriptProperties();
+  const map = JSON.parse(p.getProperty('workEvents') || '{}');
+  if (!items.length && !Object.keys(map).length) return 0;
+  const cal = CalendarApp.getCalendarsByName(name)[0] || CalendarApp.createCalendar(name, { color: CalendarApp.Color.RED, timeZone: TZ });
+  const keep = {};
+  const day = function (s) { return Utilities.parseDate(s, TZ, 'yyyy-MM-dd'); };
+  const at = function (s) { return Utilities.parseDate(s, TZ, "yyyy-MM-dd'T'HH:mm"); };
+  items.forEach(function (it) {
+    const sig = JSON.stringify([name, it.t, it.sd, it.ed, it.s, it.e, it.loc, it.desc]);
+    const old = map[it.id];
+    if (old && old.s === sig) { keep[it.id] = old; return; }
+    if (old) killEvent(old.c ? (CalendarApp.getCalendarById(old.c) || cal) : cal, old.e);
+    const opts = { location: it.loc || '', description: it.desc || '' };
+    const ev = it.all ? cal.createAllDayEvent(it.t, day(it.sd), day(it.ed), opts) : cal.createEvent(it.t, at(it.s), at(it.e), opts);
+    ev.removeAllReminders();
+    if (!it.all) ev.addPopupReminder(60);
+    keep[it.id] = { e: ev.getId(), s: sig, c: cal.getId() };
+  });
+  Object.keys(map).forEach(function (id) {
+    if (!keep[id]) killEvent(map[id].c ? (CalendarApp.getCalendarById(map[id].c) || cal) : cal, map[id].e);
+  });
+  p.setProperty('workEvents', JSON.stringify(keep));
+  return Object.keys(keep).length;
 }
 
 function killEvent(cal, id) {
