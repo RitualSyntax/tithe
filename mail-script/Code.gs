@@ -21,6 +21,7 @@ function doPost(e) {
     if (d.fetchRecipe) return out(recipePage(d.fetchRecipe));
     if (d.rite) return out(riteSave(d.rite));
     if (d.riteEvents) return out({ ok: true, events: riteEvents(d.riteEvents) });
+    if (d.scanEnquiries) return out({ ok: true, mails: scanEnquiries(d.scanEnquiries) });
     if (d.titheJobs) return out({ ok: true, synced: workCalendar(d.titheJobs.cal, d.titheJobs.items || []) });
     if (!d.to || !d.pdf) return out({ ok: false, error: 'Missing email or PDF' });
 
@@ -140,6 +141,28 @@ function workCalendar(name, items) {
   });
   p.setProperty('workEvents', JSON.stringify(keep));
   return Object.keys(keep).length;
+}
+
+// recent inbox mail that smells like a job enquiry. tithe does the date picking
+function scanEnquiries(days) {
+  days = Math.min(+days || 21, 60);
+  const q = 'newer_than:' + days + 'd -in:sent -in:chats -in:spam -category:promotions -category:social -category:forums';
+  const me = Session.getEffectiveUser().getEmail().toLowerCase();
+  const hint = /\b(availab\w*|are you free|you free|free on|book(ing|ed)?|gig|job|crew|call time|show|event|install|load.?in|get.?in|load.?out|de.?rig|rig|day rate|rate|shift|tech|operator|op\b|freelance|cover|work(ing)? (on|for))/i;
+  const out = [];
+  GmailApp.search(q, 0, 60).forEach(function (th) {
+    const msgs = th.getMessages().filter(function (m) { return m.getFrom().toLowerCase().indexOf(me) < 0; });
+    if (!msgs.length) return;
+    const m = msgs[msgs.length - 1];
+    // drop quoted replies
+    const body = m.getPlainBody().replace(/\r/g, '').split(/\n(?:On .{5,120}wrote:|-{3,}\s*Original Message|From: .+\nSent: )/)[0].slice(0, 3000);
+    const subj = th.getFirstMessageSubject() || '';
+    if (!hint.test(subj + '\n' + body)) return;
+    // skip shops, receipts and newsletters
+    if (/no-?reply|notifications?@|mailer|newsletter/i.test(m.getFrom()) || /unsubscribe/i.test(m.getPlainBody())) return;
+    out.push({ id: th.getId(), subj: subj, from: m.getFrom(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: body });
+  });
+  return out;
 }
 
 function killEvent(cal, id) {

@@ -40,6 +40,8 @@ The **Work** tab has a month calendar. Tap a day, then **+ Add job**, and fill i
 - When a job's finished, it shows under **Ready to invoice**. Tap it and the invoice fills itself in with one line per job.
 - Your usual day rate and the calendar name are in Settings.
 
+**Possible work from email:** Tithe checks your inbox (the account the script runs on) for the last 3 weeks, looking for emails that read like job enquiries. Any that mention a future date show at the top of the Work tab with the date, call time, venue and rate it found. **Add** turns one into a pencilled job (and a new client if needed), **Email** opens the thread, and **Ignore** hides it. It checks once an hour when you open the Work tab, or tap **Check email**. Turn it off in Settings.
+
 This needs the latest `mail-script/Code.gs` (paste it in, put your token back, then Deploy → Manage deployments → New version).
 
 ## How things work
