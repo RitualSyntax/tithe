@@ -341,3 +341,31 @@ details.more[open] summary { margin-bottom: 4px; }
 /* brief from the email chain */
 details.brief .bmsg { border-left: 2px solid rgba(255,255,255,.12); padding: 2px 0 2px 8px; margin: 6px 0; }
 details.brief .bmsg .small { margin-top: 2px; line-height: 1.45; }
+
+/* pc: sidebar nav + two columns */
+@media (hover: hover) {
+  .item:hover { background: rgba(255,26,26,.05); }
+  .cd:hover { border-color: rgba(255,26,26,.5); }
+}
+@media (min-width: 1000px) {
+  body { padding-bottom: 30px; }
+  .top { z-index: 40; padding-left: 22px; padding-right: 28px; }
+  .tabs {
+    top: 0; right: auto; width: 200px;
+    grid-template-columns: 1fr; align-content: start;
+    padding: 86px 0 20px;
+    border-top: 0; border-right: 1px solid var(--line);
+  }
+  .tabs button { display: flex; align-items: center; gap: 12px; padding: 13px 24px; font-size: 11px; text-align: left; }
+  .tabs button.on { background: rgba(255,26,26,.06); box-shadow: inset 2px 0 0 var(--red); }
+  .badge { position: static; margin-left: auto; }
+  main { margin-left: 200px; padding: 6px 28px 0; max-width: 1320px; }
+  main[data-tab=home], main[data-tab=work], main[data-tab=expenses] { columns: 2; column-gap: 16px; }
+  main > * { break-inside: avoid; }
+  main > .card { display: block; }
+  /* stuff that should go full width */
+  main > :not(.card), main > .card.warn, main[data-tab=work] > .card.warn { column-span: all; }
+  main[data-tab=invoices], main[data-tab=clients], main[data-tab=tax] { max-width: 1000px; }
+  .sheet-inner { width: 720px; margin-left: 100px; }
+  .cal .cd { aspect-ratio: auto; height: 52px; }
+}

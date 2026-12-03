@@ -257,6 +257,7 @@ function render() {
   const nWork = S.settings.scanMail ? possibleWork().length + followUps().length : 0;
   $('#tabs').innerHTML = TABS.map(([k, l]) =>
     `<button data-act="tab" data-tab="${k}" class="${tab === k ? 'on' : ''}">${pix(k)}${l}${k === 'work' && nWork ? `<span class="badge">${nWork}</span>` : ''}</button>`).join('');
+  $('#app').dataset.tab = tab;
   $('#app').innerHTML = VIEWS[tab]();
 }
 
