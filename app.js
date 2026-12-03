@@ -1057,7 +1057,7 @@ function settingsSheet() {
   openSheet(`
     ${head('Settings')}
     ${SET_FIELDS.map(f).join('')}
-    <div class="actions"><button class="btn ghost" data-act="testMail">Test mail script</button></div>
+    <div class="actions"><button class="btn ghost" data-act="testMail">Test mail script</button><button class="btn ghost" data-act="syncWork">Sync work calendar now</button></div>
     <div class="actions"><button class="btn solid" data-act="saveSettings">Save settings</button></div>
     <div class="sec">Backup</div>
     <p class="hint">Everything lives on this phone only. Export a backup now and then and keep it somewhere safe.</p>
@@ -1205,7 +1205,7 @@ const ACTS = {
     S.jobs = S.jobs.filter(j => j.id !== cj.id); save('jobs'); queueJobSync(); closeSheet(true); render();
   },
   jobsToInv: d => invoiceFromJobs(d.c),
-  syncWork: () => syncJobs(true),
+  syncWork: () => { S.settings = readSettings(); save('settings'); syncJobs(true); },
   saveClient: () => {
     cc.name = $('#cName').value.trim(); cc.contact = $('#cContact').value.trim();
     cc.email = $('#cEmail').value.trim(); cc.cc = $('#cCc').value.trim();
