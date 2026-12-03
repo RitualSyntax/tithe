@@ -313,7 +313,7 @@ const VIEWS = {
         </div>
         ${t.income ? `<p class="small muted" style="margin-top:10px">Set aside about <b class="red">${pct}%</b> of each payment for the taxman.</p>` : ''}
       </div>
-      ${(() => { const nx = sortJobs(S.jobs.filter(j => j.status !== 'cancelled' && jobEnd(j) >= today()))[0];
+      ${(() => { const nx = sortJobs(S.jobs.filter(j => jobOpen(j) && jobEnd(j) >= today()))[0];
         return nx ? `<div class="card"><h3>Next job</h3>${jobRow(nx)}</div>` : ''; })()}
       ${moneyInCard()}
       ${S.pay.err && S.settings.monzoOn ? `<div class="card warn"><p class="small">Monzo: ${esc(S.pay.err)}</p><button class="btn ghost sm" data-act="settings" style="margin-top:8px">Settings</button></div>`
@@ -349,7 +349,7 @@ const VIEWS = {
     const workDays = new Set(); monthJobs.forEach(j => jobDays(j).forEach(d => { if (d.startsWith(calMonth)) workDays.add(d); }));
     const dayJobs = sortJobs(onDay(selDay));
     const ready = readyToInvoice().filter(kindOk);
-    const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td && kindOk(j))).slice(0, 6);
+    const upcoming = sortJobs(live.filter(j => jobOpen(j) && jobEnd(j) >= td && kindOk(j))).slice(0, 6);
     const pw = S.settings.scanMail ? possibleWork().filter(kindOk) : [], fu = S.settings.scanMail ? followUps().filter(f => kindOk(f.j)) : [], stale = stalePencils().filter(kindOk), miles = mileageDue();
     const deps = depositsDue().filter(kindOk), news = S.jobs.filter(j => j.briefNew && j.status !== 'cancelled' && kindOk(j));
     return `
@@ -1006,6 +1006,8 @@ const jobOTPay = j => r2(jobOT(j) * jobDays(j).length * otRateOf(j));
 const jobAmount = j => r2(jobBase(j) + jobOTPay(j) + jobExtras(j));
 // done = marked done, or confirmed and already finished
 const jobDone = j => j.status === 'done' || (j.status === 'confirmed' && jobEnd(j) < today());
+// still to do: not cancelled, not marked done, not invoiced
+const jobOpen = j => j.status !== 'cancelled' && j.status !== 'done' && !j.invoiceId;
 const sortJobs = a => a.sort((x, y) => x.start.localeCompare(y.start) || (x.call || '').localeCompare(y.call || ''));
 // 1–2 Dec 2026 / 30 Nov – 2 Dec 2026
 function jobRange(j) {
