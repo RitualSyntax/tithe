@@ -837,12 +837,23 @@ async function syncJobs(loud) {
     });
   });
   try {
-    const j = await (await fetch(st.scriptUrl, { method: 'POST', body: JSON.stringify({ token: st.scriptToken, titheJobs: { cal: st.workCalName || 'Work', items: items.slice(0, 300) } }) })).json();
+    const j = await callScript(st.scriptUrl, { token: st.scriptToken, titheJobs: { cal: st.workCalName || 'Work', items: items.slice(0, 300) } });
     if (!j.ok) throw new Error(j.error || 'Script said no');
     if (loud) toast(`Calendar synced · ${j.synced} event${j.synced === 1 ? '' : 's'}`);
   } catch (e) {
-    toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the work calendar update (see README)' : 'Calendar sync failed: ' + e.message, 5000);
+    toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the work calendar update (see README)' : 'Calendar sync failed. ' + e.message, 7000);
   }
+}
+
+// talk to the google script. html back = it wants authorising or isn't deployed right
+async function callScript(url, body) {
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  const txt = await res.text();
+  if (/^\s*</.test(txt)) {
+    if (/authoriz|authoris|permission|sign in|accounts\.google/i.test(txt)) throw new Error('The Google script needs permission. Open it, run authorise and Allow, then Deploy → Manage deployments → New version.');
+    throw new Error('The Google script sent back an error page. Check the URL, and that it\'s deployed with access set to Anyone.');
+  }
+  try { return JSON.parse(txt); } catch (e) { throw new Error('Odd reply from the Google script.'); }
 }
 
 // ---------- possible work from email ----------
@@ -942,7 +953,7 @@ async function checkMail(loud) {
   const st = S.settings;
   if (!st.scanMail || !st.scriptUrl) { if (loud) toast('Set up the Google script first (Settings)'); return; }
   try {
-    const j = await (await fetch(st.scriptUrl, { method: 'POST', body: JSON.stringify({ token: st.scriptToken, scanEnquiries: 21 }) })).json();
+    const j = await callScript(st.scriptUrl, { token: st.scriptToken, scanEnquiries: 21 });
     if (!j.ok || !j.mails) throw new Error(j.error || 'needs update');
     S.enq.list = j.mails; S.enq.at = Date.now();
     // forget dismissals for threads that have dropped out of the window
@@ -952,7 +963,7 @@ async function checkMail(loud) {
     if (tab === 'work') render();
     if (loud) { const n = possibleWork().length; toast(n ? `${n} possible job${n === 1 ? '' : 's'} found` : 'Nothing new in your inbox'); }
   } catch (e) {
-    if (loud) toast(/email|pdf|update/i.test(e.message) ? 'Your Google script needs the latest update (see README)' : 'Email check failed: ' + e.message, 5000);
+    if (loud) toast(/Missing email|pdf|needs update/i.test(e.message) ? 'Your Google script needs the latest update (see README)' : e.message, 7000);
   }
 }
 
@@ -1411,9 +1422,9 @@ const ACTS = {
     if (!st.scriptUrl) { toast('Paste the script URL first'); return; }
     busy(btn, 'Testing…');
     try {
-      const j = await (await fetch(st.scriptUrl, { method: 'POST', body: JSON.stringify({ token: st.scriptToken, ping: true }) })).json();
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, ping: true });
       toast(j.ok ? 'Mail script is alive' : 'Script says: ' + j.error, 4000);
-    } catch (e) { toast('Could not reach it. Check the URL and that it is deployed for Anyone.', 5000); }
+    } catch (e) { toast(/permission|error page/.test(e.message) ? e.message : 'Could not reach it. Check the URL and that it is deployed for Anyone.', 7000); }
     busy(btn);
   },
   exportBackup: () => exportBackup(),
