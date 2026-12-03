@@ -1296,7 +1296,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet
   render();
   // ask chrome not to bin our data when space is low
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
   // warm up the pdf lib so the share sheet doesn't time out later
   setTimeout(() => loadScript(JSPDF_URL).catch(() => {}), 1500);
 })();

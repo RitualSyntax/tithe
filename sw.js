@@ -1,5 +1,5 @@
 // offline cache. bump V when shipping changes
-const V = 'tithe-v4';
+const V = 'tithe-v5';
 const CDN = 'tithe-cdn';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/redaction50.woff2'];
 
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
 
   // own files: network first so updates land, cache if offline
   if (u.origin === location.origin) {
-    e.respondWith(fetch(r).then(res => {
+    e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => {
       const cp = res.clone();
       caches.open(V).then(c => c.put(r, cp));
       return res;
