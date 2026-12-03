@@ -90,6 +90,25 @@ One-off setup:
 
 Monzo makes you re-approve every 90 days. Tithe warns you near the time: just tap **1. Connect** again.
 
+## Art commissions (Ritual Syntax)
+
+Art and technical work live side by side. Every job, invoice and client is labelled **Art** or **Tech**, and the Work and Invoices tabs have All / Technical / Art filters.
+
+**Setup**
+1. In the art Gmail: Settings → Forwarding and POP/IMAP → forward a copy of incoming mail to your work Gmail, keeping a copy in the art inbox.
+2. In your work Gmail: Settings → Accounts → **Send mail as** → add the art address, so replies and invoices can go out from it. Without this they still send, but from your work address, and Tithe tells you.
+3. In Tithe: Settings → **Art (Ritual Syntax)** → put in the art email address.
+
+**What happens**
+- Mail sent to the art address shows in Possible work labelled Art, even with no date (commissions often don't have one). A date in the chain is read as the deadline.
+- Each possible job has a **Brief**: their side of the email chain with greetings, sign-offs and quoted replies stripped, plus the key bits pulled out (budget, deadline, size, format, how they'll use it). Once it's a job, new emails on the thread get added to the brief and the job is flagged **New info**.
+- Art jobs are one flat **commission fee** for the whole thing, with a **deposit %** (default from Settings) and a **licence** line, pre-filled from how they said they'll use it.
+- Confirmed art jobs show under **Deposits to send**. Tap one to make the deposit invoice. It's linked to the job.
+- When the job's done, the final invoice takes every linked deposit off automatically ("Less deposit paid, INV-…"). If a deposit isn't marked paid yet, it asks first. A deposit invoice you made by hand gets offered for linking if it mentions "deposit".
+- Art invoices and quotes use the sigil design with the art name, tagline, website and art email, and the licence gets its own section. Technical invoices stay plain.
+- Replies, quotes, invoices and chasers for art go out from the art address and are signed with your art sign-off.
+- Earnings and the Tax tab split income into Technical and Art. It's still one self-employment return. The CSV marks each sale as technical or art.
+
 ## Google script update for all this
 
 Paste the latest `mail-script/Code.gs` in, put your token back on line 4, then run **authorise** and Allow (it asks for Maps and for running daily on its own, for the 9am overdue email), then Deploy → Manage deployments → New version.

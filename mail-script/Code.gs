@@ -1,5 +1,5 @@
 // ritual syntax helper. lives at script.google.com
-// tithe: invoices, work calendar, enquiries, monzo payments, overdue email. grimoire: recipe pages. rite: reminders + morning email
+// tithe: invoices, work calendar, enquiries (tech + art), monzo payments, overdue email. grimoire: recipe pages. rite: reminders + morning email
 // change TOKEN to something long and random, then paste the same thing into the app settings
 const TOKEN = 'CHANGE-ME-to-something-long-and-random';
 
@@ -41,9 +41,10 @@ function doPost(e) {
     if (d.replyTo) opts.replyTo = d.replyTo;
     if (d.cc) opts.cc = d.cc;
     if (d.bcc) opts.bcc = d.bcc;
+    const warn = useFrom(opts, d.from);
 
     GmailApp.sendEmail(d.to, d.subject || 'Invoice', d.body || '', opts);
-    return out({ ok: true });
+    return out({ ok: true, warn: warn });
   } catch (err) {
     return out({ ok: false, error: String(err) });
   }
@@ -155,38 +156,69 @@ function workCalendar(name, items) {
 }
 
 // recent inbox mail that smells like a job enquiry. tithe does the date picking
-function scanEnquiries(days) {
-  days = Math.min(+days || 21, 60);
+// arg = days, or { days, art: [addresses] }. mail to an art address always counts
+function scanEnquiries(arg) {
+  const days = Math.min(+(arg && arg.days || arg) || 21, 60);
+  const art = ((arg && arg.art) || []).map(function (a) { return gkey(a); }).filter(String);
   const q = 'newer_than:' + days + 'd -in:sent -in:chats -in:spam -category:promotions -category:social -category:forums';
-  const me = Session.getEffectiveUser().getEmail().toLowerCase();
-  const hint = /\b(availab\w*|are you free|you free|free on|book(ing|ed)?|gig|job|crew|call time|show|event|install|load.?in|get.?in|load.?out|de.?rig|rig|day rate|rate|shift|tech|operator|op\b|freelance|cover|work(ing)? (on|for))/i;
+  const mine = myAddrs();
+  const hint = /\b(availab\w*|are you free|you free|free on|book(ing|ed)?|gig|job|crew|call time|show|event|install|load.?in|get.?in|load.?out|de.?rig|rig|day rate|rate|shift|tech|operator|op\b|freelance|cover|work(ing)? (on|for)|commission\w*|artwork|piece|mural|projection|visuals?|exhibit\w*|print|licen[cs]e|budget|brief|collab\w*)/i;
   const out = [];
   GmailApp.search(q, 0, 60).forEach(function (th) {
-    const msgs = th.getMessages().filter(function (m) { return m.getFrom().toLowerCase().indexOf(me) < 0; });
+    const all = th.getMessages();
+    const msgs = all.filter(function (m) { return mine.indexOf(gkey(m.getFrom())) < 0; });
     if (!msgs.length) return;
     const m = msgs[msgs.length - 1];
-    // drop quoted replies
-    const body = m.getPlainBody().replace(/\r/g, '').split(/\n(?:On .{5,120}wrote:|-{3,}\s*Original Message|From: .+\nSent: )/)[0].slice(0, 3000);
+    const body = clip(m.getPlainBody(), 3000);
     const subj = th.getFirstMessageSubject() || '';
-    if (!hint.test(subj + '\n' + body)) return;
+    const to = all.map(function (x) { return x.getTo() + ',' + x.getCc(); }).join(',');
+    const toArt = art.length && to.split(/[,;]/).some(function (a) { return art.indexOf(gkey(a)) >= 0; });
+    if (!toArt && !hint.test(subj + '\n' + body)) return;
     // skip shops, receipts and newsletters
     if (/no-?reply|notifications?@|mailer|newsletter/i.test(m.getFrom()) || /unsubscribe/i.test(m.getPlainBody())) return;
-    out.push({ id: th.getId(), mid: m.getId(), subj: subj, from: m.getFrom(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: body });
+    // their side of the thread, for the brief
+    const hist = msgs.slice(-6).map(function (x) {
+      return { mid: x.getId(), from: x.getFrom(), date: Utilities.formatDate(x.getDate(), TZ, 'yyyy-MM-dd'), body: clip(x.getPlainBody(), 1500) };
+    });
+    out.push({ id: th.getId(), mid: m.getId(), subj: subj, from: m.getFrom(), to: to.slice(0, 500), art: !!toArt, date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: body, msgs: hist });
   });
   return out;
+}
+
+// drop quoted replies
+function clip(b, n) { return String(b || '').replace(/\r/g, '').split(/\n(?:On .{5,120}wrote:|-{3,}\s*Original Message|From: .+\nSent: )/)[0].slice(0, n); }
+// gmail ignores dots and +tags, so compare like that
+function gkey(a) {
+  const m = String(a || '').toLowerCase().match(/[^\s<>"',;]+@[^\s<>"',;]+/);
+  if (!m) return '';
+  const parts = m[0].split('@');
+  let u = parts[0].split('+')[0];
+  if (/^(gmail|googlemail)\.com$/.test(parts[1])) u = u.replace(/\./g, '');
+  return u + '@' + parts[1].replace('googlemail.com', 'gmail.com');
+}
+// me + any send-as addresses, so my own replies don't count as theirs
+function myAddrs() { return [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(gkey); }
+// send as another address if it's set up under Send mail as
+function useFrom(opts, from) {
+  if (!from) return '';
+  const ok = GmailApp.getAliases().some(function (a) { return gkey(a) === gkey(from); });
+  if (ok) { opts.from = from; return ''; }
+  return 'Sent from your work address. Add ' + from + ' under Gmail Settings > Accounts > Send mail as to send from it.';
 }
 
 // reply in the same thread, to whoever last wrote (not me)
 function replyEnquiry(r) {
   const th = GmailApp.getThreadById(r.id);
   if (!th) return { ok: false, error: 'Email thread not found' };
-  const me = Session.getEffectiveUser().getEmail().toLowerCase();
-  const msgs = th.getMessages().filter(function (m) { return m.getFrom().toLowerCase().indexOf(me) < 0; });
+  const mine = myAddrs();
+  const msgs = th.getMessages().filter(function (m) { return mine.indexOf(gkey(m.getFrom())) < 0; });
   const m = msgs.length ? msgs[msgs.length - 1] : th.getMessages()[th.getMessageCount() - 1];
   const opts = {};
+  if (r.fromName) opts.name = r.fromName;
+  const warn = useFrom(opts, r.from);
   if (r.pdf) opts.attachments = [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.filename || 'quote.pdf')];
   m.reply(String(r.body || '').slice(0, 5000), opts);
-  return { ok: true };
+  return { ok: true, warn: warn };
 }
 
 // plain email, optional pdf. used for chasers
@@ -195,9 +227,10 @@ function sendPlain(r) {
   const opts = { name: r.fromName || '' };
   if (r.cc) opts.cc = r.cc;
   if (r.replyTo) opts.replyTo = r.replyTo;
+  const warn = useFrom(opts, r.from);
   if (r.pdf) opts.attachments = [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.filename || 'invoice.pdf')];
   GmailApp.sendEmail(r.to, r.subject || '', String(r.body || ''), opts);
-  return { ok: true };
+  return { ok: true, warn: warn };
 }
 
 // driving miles one way, via google maps

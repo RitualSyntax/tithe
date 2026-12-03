@@ -16,6 +16,7 @@
   --line: rgba(255, 26, 26, .32);
   --ok: #3fd17a;
   --warn: #ffb020;
+  --art: #b48cff;
   --mono: "IBM Plex Mono", "Courier New", monospace;
   --serif: "Spectral", Georgia, serif;
   --title: "Redaction 50", "Spectral", Georgia, serif;
@@ -157,6 +158,10 @@ main { padding: 0 12px; }
 .tag.sent { color: var(--warn); }
 .tag.paid { color: var(--ok); }
 .tag.overdue { color: var(--red); box-shadow: 0 0 8px rgba(255,26,26,.4); }
+/* art vs tech labels */
+.tag.art { color: var(--art); }
+.tag.tech { color: #b8b8b8; }
+.artc { color: var(--art); }
 
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 2px; }
 .chip {
@@ -316,6 +321,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--red); box-shadow
 .cd.td { border-color: var(--red); color: var(--red); }
 .cd.job { background: var(--red); color: #000; border-color: var(--red); box-shadow: 0 0 8px rgba(255,26,26,.35); }
 .cd.pen { border: 1px dashed var(--red); }
+.cd.job.art { background: var(--art); border-color: var(--art); box-shadow: 0 0 8px rgba(180,140,255,.35); }
+.cd.pen.art { border-color: var(--art); }
 .cd.sel { outline: 2px solid var(--text); outline-offset: 1px; }
 
 .tabs button { position: relative; }
@@ -328,4 +335,9 @@ details.more[open] summary { margin-bottom: 4px; }
 .bars { display: flex; gap: 4px; align-items: flex-end; height: 90px; margin-top: 8px; }
 .bar { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
 .bar i { display: block; width: 100%; background: var(--red); min-height: 1px; box-shadow: 0 0 6px rgba(255,26,26,.4); }
+.bar i.art { background: var(--art); box-shadow: none; min-height: 0; }
 .bar span { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+
+/* brief from the email chain */
+details.brief .bmsg { border-left: 2px solid rgba(255,255,255,.12); padding: 2px 0 2px 8px; margin: 6px 0; }
+details.brief .bmsg .small { margin-top: 2px; line-height: 1.45; }

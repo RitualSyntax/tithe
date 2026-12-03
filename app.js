@@ -49,6 +49,12 @@ const DEFAULTS = {
   quoteBody: "Hi {name},\n\nThanks for getting in touch. I've attached a quote for the work {date}. Let me know if you'd like to go ahead and I'll pencil it in.\n\nThanks,\n{me}",
   replyYes: "Hi {name},\n\nYes, I'm free {date}. Pencil me in and send over the details when you have them.\n\nThanks,\n{me}",
   replyNo: "Hi {name},\n\nThanks for thinking of me. Unfortunately I'm already booked {date}, but please keep me in mind for the next one.\n\nThanks,\n{me}",
+  artEmail: '', artBrand: 'Ritual Syntax', artTagline: 'Generative · Digital · Abstract art', artWebsite: 'ritualsyntax.github.io',
+  artSign: 'Ritual Syntax', artDeposit: 50, artFooter: 'Thank you for the commission.',
+  artLicence: 'Non-exclusive use for {use}. Copyright stays with {brand}. Any other use needs a new licence.',
+  artReplyYes: "Hi {name},\n\nThanks for getting in touch, I'd love to work on this. I'll put a price together and send it over shortly.\n\nThanks,\n{me}",
+  artReplyNo: "Hi {name},\n\nThanks for thinking of me. Unfortunately I can't take this one on right now, but please keep me in mind in future.\n\nThanks,\n{me}",
+  artQuoteBody: "Hi {name},\n\nThanks for the details. I've attached a quote for the commission. It's a {deposit}% deposit to start and the rest on delivery. Let me know if you'd like to go ahead.\n\nThanks,\n{me}",
   subject: 'Invoice {number} from {business}',
   body: 'Hi {client},\n\nPlease find attached invoice {number} for {total}, due by {due}.\n\nThanks,\n{name}'
 };
@@ -74,6 +80,32 @@ const tyLabel = y => `${y}/${String(y + 1).slice(2)}`;
 const clientById = id => S.clients.find(c => c.id === id);
 const emailOk = s => /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(s.trim());
 
+// art vs tech. anything without a kind is tech
+const isArt = x => !!x && x.kind === 'art';
+const kindTag = x => isArt(x) ? '<span class="tag art">Art</span>' : '<span class="tag tech">Tech</span>';
+// gmail ignores dots and +tags
+function gkey(a) {
+  const m = String(a || '').toLowerCase().match(/[^\s<>"',;]+@[^\s<>"',;]+/);
+  if (!m) return '';
+  let [u, d] = m[0].split('@');
+  u = u.split('+')[0];
+  if (/^(gmail|googlemail)\.com$/.test(d)) { u = u.replace(/\./g, ''); d = 'gmail.com'; }
+  return u + '@' + d;
+}
+const artAddrs = () => String(S.settings.artEmail || '').split(/[\s,;]+/).map(gkey).filter(Boolean);
+const artOn = () => !!artAddrs().length || S.jobs.some(isArt) || S.invoices.some(isArt);
+// who it goes out as
+function sender(x) {
+  const st = S.settings;
+  if (isArt(x) && st.artEmail) { const a = st.artEmail.split(/[\s,;]+/)[0]; return { from: a, fromName: st.artBrand || st.business || st.name, replyTo: a }; }
+  return { from: '', fromName: st.business || st.name, replyTo: st.email || '' };
+}
+const signOff = x => isArt(x) ? (S.settings.artSign || S.settings.artBrand || '') : (S.settings.name || S.settings.business || '').split(' ')[0] || '';
+let kindF = 'all';
+const kindOk = x => kindF === 'all' || (kindF === 'art') === isArt(x);
+const kindChips = () => artOn() ? `<div class="chips" style="margin-top:8px">${[['all', 'All'], ['tech', 'Technical'], ['art', 'Art']].map(([k, l]) =>
+  `<button class="chip ${kindF === k ? 'on' : ''}" data-act="kindF" data-f="${k}">${l}</button>`).join('')}</div>` : '';
+
 function loadScript(src) {
   loadScript.p = loadScript.p || {};
   return loadScript.p[src] = loadScript.p[src] || new Promise((res, rej) => {
@@ -84,6 +116,8 @@ function loadScript(src) {
   });
 }
 
+// script sent it but not from the art address
+const warnLater = r => { if (r && r.warn) setTimeout(() => toast(r.warn, 8000), 2600); };
 function toast(msg, ms = 2400) {
   const t = $('#toast');
   t.textContent = msg; t.classList.add('on');
@@ -184,6 +218,7 @@ function yearData(y) {
     ? i.status !== 'draft' && inR(i.date)
     : i.status === 'paid' && inR(i.paidAt));
   const income = r2(sum(incInv.map(i => totals(i).sub)));
+  const incArt = r2(sum(incInv.filter(isArt).map(i => totals(i).sub)));
   const outVat = r2(sum(incInv.map(i => totals(i).vat)));
 
   const exps = S.expenses.filter(e => inR(e.date));
@@ -202,7 +237,7 @@ function yearData(y) {
   const it = r2(incomeTax(other + profit) - incomeTax(other));
   const c4 = r2(class4(profit));
   const taxTotal = r2(it + c4);
-  return { y, incInv, income, outVat, exps, miles, mileage, byCat, inVat, expTotal, useTA, deduction, profit, other, it, c4, taxTotal };
+  return { y, incInv, income, incArt, outVat, exps, miles, mileage, byCat, inVat, expTotal, useTA, deduction, profit, other, it, c4, taxTotal };
 }
 
 function yearsWithData() {
@@ -230,8 +265,8 @@ const stat = (label, v, cls = '') => `<div class="stat"><div class="mono muted">
 function invRow(i) {
   const c = clientById(i.clientId);
   return `<div class="item" data-act="openInv" data-id="${i.id}">
-    <div><b>${esc(i.number)}</b> <span class="muted">${esc(c ? c.name : 'No client')}</span>
-      <div class="mono muted">${fmtDate(i.date)} · due ${fmtDate(i.due)}</div></div>
+    <div><b>${esc(i.number)}</b> <span class="muted">${esc(c ? c.name : 'No client')}</span>${artOn() ? ' ' + kindTag(i) : ''}
+      <div class="mono muted">${fmtDate(i.date)} · due ${fmtDate(i.due)}${i.depositFor ? ' · deposit' : ''}</div></div>
     <div class="right"><div class="amt">${money(totals(i).total)}</div>${tag(statusOf(i))}</div>
   </div>`;
 }
@@ -306,17 +341,26 @@ const VIEWS = {
     for (let i = 0; i < lead; i++) cells.push('<span></span>');
     for (let n = 1; n <= daysIn; n++) {
       const d = `${calMonth}-${pad(n)}`, js = onDay(d);
-      const cls = [d === td ? 'td' : '', d === selDay ? 'sel' : '', js.length ? (js.some(j => j.status !== 'pencil') ? 'job' : 'pen') : ''].join(' ');
+      const cls = [d === td ? 'td' : '', d === selDay ? 'sel' : '', js.length ? (js.some(j => j.status !== 'pencil') ? 'job' : 'pen') : '', js.length && js.every(isArt) ? 'art' : ''].join(' ');
       cells.push(`<button class="cd ${cls}" data-act="pickDay" data-d="${d}">${n}</button>`);
     }
     const monthName = new Date(first + 'T12:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
     const monthJobs = live.filter(j => j.start <= `${calMonth}-31` && jobEnd(j) >= first);
     const workDays = new Set(); monthJobs.forEach(j => jobDays(j).forEach(d => { if (d.startsWith(calMonth)) workDays.add(d); }));
     const dayJobs = sortJobs(onDay(selDay));
-    const ready = readyToInvoice();
-    const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td)).slice(0, 6);
-    const pw = S.settings.scanMail ? possibleWork() : [], fu = S.settings.scanMail ? followUps() : [], stale = stalePencils(), miles = mileageDue();
+    const ready = readyToInvoice().filter(kindOk);
+    const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td && kindOk(j))).slice(0, 6);
+    const pw = S.settings.scanMail ? possibleWork().filter(kindOk) : [], fu = S.settings.scanMail ? followUps().filter(f => kindOk(f.j)) : [], stale = stalePencils().filter(kindOk), miles = mileageDue();
+    const deps = depositsDue().filter(kindOk), news = S.jobs.filter(j => j.briefNew && j.status !== 'cancelled' && kindOk(j));
     return `
+      ${kindChips()}
+      ${news.length ? `<div class="card warn"><h3>New info on your jobs</h3>${news.map(j => `<div class="item" data-act="openJob" data-id="${j.id}"><div style="min-width:0">
+          <b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${esc(j.title || '')}</span>
+          <div class="small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(((j.brief || [])[j.brief.length - 1] || {}).text || '').slice(0, 140)}</div></div>
+          <div class="right"><span class="tag sent">Brief</span></div></div>`).join('')}</div>` : ''}
+      ${deps.length ? `<div class="card warn"><h3>Deposits to send</h3>${deps.map(j => `<div class="item" data-act="depInv" data-id="${j.id}"><div><b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${esc(j.title || '')}</span>
+          <div class="mono muted">${depPct(j)}% of ${money(jobBase(j))}</div></div>
+          <div class="right"><div class="amt">${money(depAmount(j))}</div><span class="tag sent">Invoice</span></div></div>`).join('')}</div>` : ''}
       ${stale.length ? `<div class="card warn"><h3>Pencils to chase</h3>${stale.map(j => `<div class="item" style="cursor:default"><div style="min-width:0">
           <b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${jobRange(j)}</span>
           <div class="small">Pencilled ${Math.round((Date.now() - (j.pencilAt || j.created)) / 864e5)} days ago and not confirmed yet.</div>
@@ -331,14 +375,15 @@ const VIEWS = {
             <button class="btn ghost sm" data-act="fuSkip" data-id="${esc(f.e.id)}">Not yet</button></div>
         </div></div>`).join('')}</div>` : ''}
       ${pw.length ? `<div class="card warn"><div class="row spread"><h3 style="margin:0">Possible work</h3><span class="mono muted">From your email</span></div>
-        ${pw.map(p => { const cl = clashes(p.start, p.end || p.start); return `<div class="item" style="cursor:default"><div style="min-width:0;flex:1">
-          <b>${esc(p.who)}</b> <span class="muted">${enqDateText(p).replace(/^on /, '')}${p.call ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span>
+        ${pw.map(p => { const cl = p.start ? clashes(p.start, p.end || p.start) : [], art = isArt(p); return `<div class="item" style="cursor:default"><div style="min-width:0;flex:1">
+          <b>${esc(p.who)}</b>${artOn() ? ' ' + kindTag(p) : ''} <span class="muted">${p.start ? (art ? 'by ' : '') + enqDateText(p).replace(/^on /, '') : 'No date yet'}${p.call && !art ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span>
           <div class="mono muted" style="text-transform:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.title || '(no subject)')}</div>
           ${p.venue || p.rate || p.otRate ? `<div class="mono muted" style="text-transform:none">${[p.venue, p.rate ? '£' + p.rate + ({ hour: '/hr', fixed: ' job', half: '/half day' }[p.rateType] || '/day') : '', p.dayHours ? p.dayHours + 'h day' : '', p.otRate ? 'OT £' + p.otRate + '/hr' : '', p.perDiem ? 'PD £' + p.perDiem : ''].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
-          ${cl.length ? `<div class="small red" style="margin-top:2px">Clashes with ${esc(clashText(cl))}</div>` : ''}
+          ${cl.length && !art ? `<div class="small red" style="margin-top:2px">Clashes with ${esc(clashText(cl))}</div>` : ''}
+          ${briefHtml(p.brief, p.facts, false)}
           <div class="row" style="margin-top:8px">
-            <button class="btn solid sm" data-act="enqYes" data-id="${esc(p.id)}">I'm free</button>
-            <button class="btn ghost sm" data-act="enqNo" data-id="${esc(p.id)}">Can't do it</button>
+            <button class="btn solid sm" data-act="enqYes" data-id="${esc(p.id)}">${art ? 'Interested' : "I'm free"}</button>
+            <button class="btn ghost sm" data-act="enqNo" data-id="${esc(p.id)}">${art ? 'Turn down' : "Can't do it"}</button>
             <button class="btn ghost sm" data-act="enqQuote" data-id="${esc(p.id)}">Quote</button>
             <button class="btn ghost sm" data-act="enqMail" data-id="${esc(p.id)}">Email</button>
             <button class="btn ghost sm" data-act="enqIgnore" data-id="${esc(p.id)}">Ignore</button></div>
@@ -355,7 +400,7 @@ const VIEWS = {
       ${miles.length ? `<div class="card"><h3>Mileage to claim</h3>${miles.map(j => `<div class="item" data-act="mileOpen" data-id="${j.id}"><div><b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${jobRange(j)}</span>
           <div class="mono muted" style="text-transform:none">${esc(j.venue)}</div></div><div class="right"><span class="tag sent">Claim</span></div></div>`).join('')}</div>` : ''}
       ${ready.length ? `<div class="card warn"><h3>Ready to invoice</h3>${ready.map(r => `
-        <div class="item" data-act="jobsToInv" data-c="${r.clientId}"><div><b>${esc(r.name)}</b>
+        <div class="item" data-act="jobsToInv" data-c="${r.clientId}" data-k="${r.kind}"><div><b>${esc(r.name)}</b>${artOn() ? ' ' + kindTag(r) : ''}
           <div class="mono muted">${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} done, not invoiced</div></div>
           <div class="right"><div class="amt">${money(r.amt)}</div><span class="tag sent">Invoice</span></div></div>`).join('')}</div>` : ''}
       <div class="card"><h3>Coming up</h3>${upcoming.length ? upcoming.map(jobRow).join('') : '<div class="empty">Nothing booked. Tap a day to add a job.</div>'}</div>`;
@@ -363,13 +408,14 @@ const VIEWS = {
 
   invoices() {
     const f = invFilter;
-    const list = S.invoices.filter(i => f === 'all' || statusOf(i) === f)
+    const list = S.invoices.filter(i => (f === 'all' || statusOf(i) === f) && kindOk(i))
       .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
     return `
       <div class="row spread" style="margin-top:8px">
         <div class="chips">${['all', 'draft', 'sent', 'overdue', 'paid'].map(k =>
           `<button class="chip ${f === k ? 'on' : ''}" data-act="invFilter" data-f="${k}">${k}</button>`).join('')}</div>
       </div>
+      ${kindChips()}
       <button class="btn solid wide" data-act="newInv" style="margin-top:10px">New invoice</button>
       ${moneyInCard()}
       <div class="card">${list.length ? list.map(invRow).join('') : '<div class="empty">No invoices here.</div>'}</div>`;
@@ -383,7 +429,7 @@ const VIEWS = {
         const inv = S.invoices.filter(i => i.clientId === c.id && i.status !== 'draft');
         const owed = sum(inv.filter(i => i.status === 'sent').map(i => totals(i).total));
         return `<div class="item" data-act="openClient" data-id="${c.id}">
-          <div><b>${esc(c.name)}</b><div class="mono muted" style="text-transform:none">${esc(c.email || 'No invoice email')}</div>
+          <div><b>${esc(c.name)}</b>${artOn() ? ' ' + kindTag(c) : ''}<div class="mono muted" style="text-transform:none">${esc(c.email || 'No invoice email')}</div>
             ${(c.people || []).length || c.domains ? `<div class="mono muted" style="text-transform:none">${[(c.people || []).length ? c.people.length + ' ' + (c.people.length === 1 ? 'person' : 'people') : '', c.domains].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div>
           <div class="right"><div class="amt">${money(sum(inv.map(i => totals(i).total)))}</div>
             <div class="mono ${owed ? 'red' : 'muted'}">${owed ? money(owed) + ' owed' : inv.length + ' inv'}</div></div>
@@ -423,6 +469,7 @@ const VIEWS = {
       <div class="card"><h3>Estimate · ${tyLabel(t.y)}</h3>
         <table class="tbl">
           <tr><td>Income <span class="muted small">(${t.incInv.length} invoice${t.incInv.length === 1 ? '' : 's'}, ${st.basis === 'cash' ? 'by date paid' : 'by invoice date'})</span></td><td>${money(t.income)}</td></tr>
+          ${t.incArt ? `<tr class="sub"><td>Technical work</td><td>${money(t.income - t.incArt)}</td></tr><tr class="sub"><td>Art</td><td>${money(t.incArt)}</td></tr>` : ''}
           ${cats.map(([k, v]) => `<tr class="sub"><td>${esc(cat(k).name)}</td><td>${money(v)}</td></tr>`).join('')}
           ${t.miles ? `<tr class="sub"><td>Mileage (${t.miles} mi)</td><td>${money(t.mileage)}</td></tr>` : ''}
           <tr><td>Expenses</td><td>−${money(t.expTotal)}</td></tr>
@@ -495,7 +542,8 @@ function blankInvoice(clientId) {
     id: uid(), number: nextNumber(), clientId: clientId || '',
     date: d, due: addDays(d, +st.terms || 30),
     items: [{ desc: '', qty: 1, rate: '' }], notes: '',
-    status: 'draft', vatRate: st.vatReg ? +st.vatRate || 0 : 0
+    status: 'draft', vatRate: st.vatReg ? +st.vatRate || 0 : 0,
+    kind: isArt(clientById(clientId)) ? 'art' : 'tech'
   };
 }
 
@@ -509,6 +557,7 @@ function invoiceSheet(arg) {
   openSheet(`
     ${head(isNew ? 'New invoice' : esc(cur.number), isNew ? '' : tag(statusOf(cur)))}
     <label>Client<select id="fClient">${cur.clientId ? '' : '<option value="">Pick a client</option>'}${opts}<option value="__new">+ New client</option></select></label>
+    ${artOn() || isArt(cur) ? `<label>Type<select id="fKind"><option value="tech">Technical</option><option value="art" ${isArt(cur) ? 'selected' : ''}>Art (${esc(S.settings.artBrand || 'art')} look, sent from your art address)</option></select></label>` : ''}
     <label>Invoice number<input id="fNum" value="${esc(cur.number)}"></label>
     <div class="grid2">
       <label>Date<input id="fDate" type="date" value="${cur.date}"></label>
@@ -518,6 +567,8 @@ function invoiceSheet(arg) {
     <div id="lines"></div>
     <button class="btn ghost sm" data-act="addLine">+ Add line</button>
     <label>Notes on invoice<textarea id="fNotes" rows="2" placeholder="Optional. e.g. PO number, event name">${esc(cur.notes)}</textarea></label>
+    <label id="fLicW" ${isArt(cur) ? '' : 'hidden'}>Licence<textarea id="fLic" rows="3" placeholder="How they can use the work">${esc(cur.licence || '')}</textarea></label>
+    ${cur.depositFor ? `<p class="hint">Deposit for ${esc((S.jobs.find(j => j.id === cur.depositFor) || {}).title || 'a job')}. Comes off the final invoice automatically.</p>` : ''}
     ${cur.status === 'paid' ? `<label>Paid on<input id="fPaid" type="date" value="${cur.paidAt || today()}"></label>` : ''}
     <div id="tots" class="tots"></div>
     <div class="actions">
@@ -540,6 +591,7 @@ function invoiceSheet(arg) {
       clientSheet(null, c => { cur.clientId = c.id; invoiceSheet(cur); });
     };
     $('#fDate').onchange = e => { if (e.target.value) $('#fDue').value = addDays(e.target.value, +S.settings.terms || 30); };
+    if ($('#fKind')) $('#fKind').onchange = e => { $('#fLicW').hidden = e.target.value !== 'art'; };
     $('#lines').oninput = e => {
       const i = e.target.dataset.i, f = e.target.dataset.f;
       if (f) { cur.items[i][f] = e.target.value; updTotals(); }
@@ -577,6 +629,8 @@ function readInv() {
   cur.date = $('#fDate').value || today();
   cur.due = $('#fDue').value || cur.date;
   cur.notes = $('#fNotes').value.trim();
+  if ($('#fKind')) cur.kind = $('#fKind').value;
+  cur.licence = $('#fLic').value.trim();
   if ($('#fPaid')) cur.paidAt = $('#fPaid').value || today();
 }
 
@@ -611,12 +665,18 @@ function fill(tpl, inv) {
   const st = S.settings, c = clientById(inv.clientId) || {};
   const map = {
     number: inv.number, client: c.contact || c.name || '', total: money(totals(inv).total),
-    due: fmtDate(inv.due), date: fmtDate(inv.date), business: st.business || st.name, name: st.name || st.business
+    due: fmtDate(inv.due), date: fmtDate(inv.date),
+    business: isArt(inv) ? st.artBrand || st.business || st.name : st.business || st.name,
+    name: isArt(inv) ? signOff(inv) : st.name || st.business
   };
   return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => k in map ? map[k] : m);
 }
 
 async function buildPdf(inv) {
+  return isArt(inv) ? buildArtPdf(inv) : buildPlainPdf(inv);
+}
+
+async function buildPlainPdf(inv) {
   await loadScript(JSPDF_URL);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -630,7 +690,7 @@ async function buildPdf(inv) {
   doc.setFont('helvetica', 'bold'); doc.setFontSize(19); doc.setTextColor(...ink);
   doc.text(st.business || st.name || 'Invoice', L, y);
   doc.setFontSize(22); doc.setTextColor(...red);
-  const isQ = inv.kind === 'quote';
+  const isQ = inv.quote || inv.kind === 'quote';
   doc.text(isQ ? 'QUOTE' : 'INVOICE', RR, y, { align: 'right' });
   y += 9;
 
@@ -722,6 +782,167 @@ async function buildPdf(inv) {
   return doc;
 }
 
+// pdf fonts: spectral + plex mono, fetched once and kept as base64
+const PDF_FONTS = [['spectral.ttf', 'Spectral', 'normal'], ['spectral-600.ttf', 'Spectral', 'bold'], ['plexmono.ttf', 'Plex', 'normal'], ['plexmono-600.ttf', 'Plex', 'bold']];
+let pdfFontData = null;
+async function pdfFonts() {
+  if (pdfFontData) return pdfFontData;
+  try {
+    pdfFontData = await Promise.all(PDF_FONTS.map(async ([f]) => {
+      const buf = new Uint8Array(await (await fetch('fonts/' + f)).arrayBuffer());
+      let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }));
+  } catch (e) { pdfFontData = false; }
+  return pdfFontData;
+}
+
+// little sigil, drawn with lines. size = width in mm
+function pdfSigil(doc, x, y, size, col) {
+  const k = size / 32, P = (a, b) => [x + a * k, y + b * k];
+  doc.setDrawColor(...col); doc.setFillColor(...col); doc.setLineWidth(Math.max(.25, 1.3 * k));
+  doc.circle(...P(16, 16), 13 * k, 'S');
+  doc.triangle(...P(5.5, 10), ...P(26.5, 10), ...P(16, 28), 'S');
+  doc.line(...P(16, 2), ...P(16, 30));
+  doc.circle(...P(16, 16), 1.7 * k, 'F');
+}
+
+// art invoices: sigil header, spectral + plex mono
+async function buildArtPdf(inv) {
+  await loadScript(JSPDF_URL);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const fonts = await pdfFonts();
+  if (fonts) PDF_FONTS.forEach(([f, fam, sty], i) => { doc.addFileToVFS(f, fonts[i]); doc.addFont(f, fam, sty); });
+  const SERIF = fonts ? 'Spectral' : 'times', MONO = fonts ? 'Plex' : 'courier';
+  const st = S.settings, c = clientById(inv.clientId) || {}, t = totals(inv), isQ = inv.quote || inv.kind === 'quote';
+  const L = 17, RR = 193, W = RR - L;
+  const red = [196, 0, 0], ink = [20, 20, 20], grey = [120, 120, 120], light = [170, 170, 170], rule = [228, 228, 228];
+  const mono = (size, col = grey, bold) => { doc.setFont(MONO, bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...col); };
+  const serif = (size, col = ink, bold) => { doc.setFont(SERIF, bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...col); };
+  // small spaced-out caps label
+  const label = (txt, x, y, col = red, align = 'left') => { mono(6.5, col); doc.setCharSpace(.55); doc.text(txt.toUpperCase(), x, y, { align }); doc.setCharSpace(0); };
+  let y;
+  const bottomAt = 252;
+  const newPage = () => { doc.addPage(); y = 22; };
+
+  // header
+  const name = st.artBrand || st.business || st.name || 'Invoice';
+  pdfSigil(doc, L, 13, 15, red);
+  serif(25, ink, true); doc.text(name, L + 19.5, 22.5);
+  if (st.artTagline) { mono(6.8, light); doc.setCharSpace(.6); doc.text(st.artTagline.toUpperCase(), L + 20, 28.2); doc.setCharSpace(0); }
+  serif(30, red); doc.text(isQ ? 'Quote' : 'Invoice', RR, 23.5, { align: 'right' });
+  mono(8.5, grey); doc.text(inv.number, RR, 30, { align: 'right' });
+  doc.setDrawColor(...red); doc.setLineWidth(.3); doc.line(L, 38, RR, 38);
+
+  // from / bill to / dates
+  y = 46;
+  const col2 = L + 51;
+  label('From', L, y); label('Bill to', col2, y); label(isQ ? 'Valid' : 'Dates', RR, y, red, 'right');
+  const from = [st.name, ...String(st.address || '').split('\n')].map(x => x.trim()).filter(Boolean);
+  const fromSoft = [(st.artEmail || st.email || '').split(/[\s,;]+/)[0]].filter(Boolean);
+  const to = [c.name, c.contact && c.contact !== c.name ? 'FAO ' + c.contact : '', ...String(c.address || '').split('\n')].map(x => (x || '').trim()).filter(Boolean);
+  const lh = 4.7;
+  let yy = y + 5.5;
+  serif(10, ink); from.forEach(l => { doc.text(l, L, yy); yy += lh; });
+  serif(10, grey); fromSoft.forEach(l => { doc.text(l, L, yy); yy += lh; });
+  const hFrom = yy;
+  yy = y + 5.5; serif(10, ink);
+  to.forEach(l => { doc.text(doc.splitTextToSize(l, 52)[0], col2, yy); yy += lh; });
+  if (c.email) { serif(10, grey); doc.text(c.email, col2, yy); yy += lh; }
+  const hTo = yy;
+  yy = y + 5.5;
+  serif(10, ink); doc.text(`Issued ${fmtDate(inv.date)}`, RR, yy, { align: 'right' }); yy += lh;
+  const dueTxt = fmtDate(inv.due), pre = isQ ? 'Until ' : 'Due ';
+  serif(10, ink, true); doc.text(dueTxt, RR, yy, { align: 'right' });
+  const dw = doc.getTextWidth(dueTxt); serif(10, ink); doc.text(pre, RR - dw, yy, { align: 'right' }); yy += lh;
+  if (st.vatReg && st.vatNo) { serif(10, grey); doc.text('VAT ' + st.vatNo, RR, yy, { align: 'right' }); yy += lh; }
+  y = Math.max(hFrom, hTo, yy) + 9;
+
+  // line items
+  const cQty = 133, cRate = 162;
+  const thead = () => {
+    mono(6.5, light); doc.setCharSpace(.55);
+    doc.text('DESCRIPTION', L, y); doc.text('QTY', cQty, y, { align: 'right' }); doc.text('RATE', cRate, y, { align: 'right' }); doc.text('AMOUNT', RR, y, { align: 'right' });
+    doc.setCharSpace(0);
+    y += 3; doc.setDrawColor(...ink); doc.setLineWidth(.3); doc.line(L, y, RR, y); y += 6.5;
+  };
+  thead();
+  inv.items.forEach((l, i) => {
+    // "LED tech, First Direct Arena, 11–12 Dec 2026" -> main line + smaller detail line
+    const d = String(l.desc || ''), k = d.indexOf(', ');
+    const main = k > 0 ? d.slice(0, k) : d, sub = k > 0 ? d.slice(k + 2) : '';
+    serif(10.5, ink); const ml = doc.splitTextToSize(main, cQty - L - 14);
+    serif(8.5, grey); const sl = sub ? doc.splitTextToSize(sub, cQty - L - 14) : [];
+    const h = ml.length * 4.8 + sl.length * 4;
+    if (y + h > bottomAt - 20) { newPage(); thead(); }
+    serif(10.5, ink); doc.text(ml, L, y);
+    doc.text(String(+l.qty % 1 ? (+l.qty).toFixed(2) : +l.qty), cQty, y, { align: 'right' });
+    doc.text(money(l.rate), cRate, y, { align: 'right' });
+    doc.text(money((+l.qty || 0) * (+l.rate || 0)), RR, y, { align: 'right' });
+    if (sl.length) { serif(8.5, grey); doc.text(sl, L, y + ml.length * 4.8 - .6); }
+    y += h + 3.2;
+    const last = i === inv.items.length - 1;
+    doc.setDrawColor(...(last ? ink : rule)); doc.setLineWidth(last ? .3 : .2); doc.line(L, y - 2.2, RR, y - 2.2);
+    y += 4.5;
+  });
+
+  // totals
+  if (y > bottomAt - 22) newPage();
+  y += 2;
+  if (t.vat) {
+    mono(8.5, grey); doc.text('Subtotal', cRate - 18, y, { align: 'right' }); serif(10.5, ink); doc.text(money(t.sub), RR, y, { align: 'right' }); y += 5.5;
+    mono(8.5, grey); doc.text(`VAT ${inv.vatRate}%`, cRate - 18, y, { align: 'right' }); serif(10.5, ink); doc.text(money(t.vat), RR, y, { align: 'right' }); y += 8;
+  }
+  serif(26, ink); doc.text(money(t.total), RR, y + 3, { align: 'right' });
+  const tw = doc.getTextWidth(money(t.total));
+  label(isQ ? 'Total' : 'Total due', RR - tw - 12, y + 1.5, red, 'right');
+  y += 14;
+
+  // notes under the total
+  if (inv.notes) {
+    serif(9.5, grey); const nl = doc.splitTextToSize(inv.notes, W * .62);
+    if (y + nl.length * 4.4 > bottomAt - 4) newPage();
+    label('Notes', L, y); doc.setFont(SERIF, 'normal'); doc.setFontSize(9.5); doc.setTextColor(...grey);
+    doc.text(nl, L, y + 5); y += 5 + nl.length * 4.4 + 4;
+  }
+  if (inv.licence) {
+    serif(9.5, grey); const ll = doc.splitTextToSize(inv.licence, W * .62);
+    if (y + ll.length * 4.4 > bottomAt - 4) newPage();
+    label('Licence', L, y); serif(9.5, grey);
+    doc.text(ll, L, y + 5); y += 5 + ll.length * 4.4 + 4;
+  }
+
+  // bottom block: how to pay (or quote terms)
+  if (y > bottomAt - 4) newPage();
+  const by = Math.max(y, bottomAt);
+  if (!isQ) {
+    const bankLine = [st.bankName, st.accName].filter(Boolean).join(' · ');
+    const accLine = [st.sortCode, st.accNo].filter(Boolean).join(' · ');
+    if (bankLine || accLine) {
+      label('Pay by bank transfer', L, by);
+      mono(9, ink); let ly = by + 5.5;
+      if (bankLine) { doc.text(bankLine, L, ly); ly += 4.8; }
+      if (accLine) { doc.text(accLine, L, ly); ly += 4.8; }
+      mono(9, ink); doc.text('Reference ', L, ly); const rw = doc.getTextWidth('Reference ');
+      mono(9, ink, true); doc.text(inv.number, L + rw, ly);
+    }
+  } else {
+    label('Terms', L, by);
+    serif(9.5, grey); doc.text(doc.splitTextToSize(`Valid until ${fmtDate(inv.due)}.${inv.terms ? ' ' + inv.terms : ''}`, W * .55), L, by + 5.5);
+  }
+  if (st.artFooter && !isQ) { serif(10, grey); doc.text(st.artFooter, RR, by + 15, { align: 'right' }); }
+
+  // foot of every page
+  const pages = doc.getNumberOfPages();
+  for (let pg = 1; pg <= pages; pg++) {
+    doc.setPage(pg);
+    const foot = [st.artWebsite ? st.artWebsite.replace(/^https?:\/\//, '').replace(/\/$/, '') : (name), pages > 1 ? `${pg} / ${pages}` : ''].filter(Boolean).join('   ·   ');
+    mono(6.5, [190, 190, 190]); doc.setCharSpace(.7); doc.text(foot.toUpperCase(), 105, 287, { align: 'center' }); doc.setCharSpace(0);
+  }
+  return doc;
+}
+
 async function deliver(inv, c) {
   const st = S.settings, doc = await buildPdf(inv), fname = `${inv.number}.pdf`;
   const subject = fill(st.subject, inv), body = fill(st.body, inv);
@@ -731,12 +952,13 @@ async function deliver(inv, c) {
       method: 'POST',
       body: JSON.stringify({
         token: st.scriptToken, to: c.email, cc: c.cc || '', bcc: st.bccSelf && st.email ? st.email : '',
-        subject, body, fromName: st.business || st.name, replyTo: st.email || '',
+        subject, body, ...sender(inv),
         filename: fname, pdf: doc.output('datauristring').split(',').pop()
       })
     });
     const j = await res.json().catch(() => ({ ok: false, error: 'Odd reply from the mail script. Check the URL.' }));
     if (!j.ok) throw new Error(j.error || 'Mail script refused');
+    if (j.warn) setTimeout(() => toast(j.warn, 8000), 2600);
     return 'email';
   }
   // no script: share sheet, email copied so it can be pasted
@@ -800,15 +1022,30 @@ function jobWhen(j) {
 function jobRow(j) {
   const c = clientById(j.clientId), st = j.invoiceId ? 'invoiced' : jobDone(j) && j.status !== 'done' ? 'done' : j.status;
   return `<div class="item" data-act="openJob" data-id="${j.id}">
-    <div><b>${esc(c ? c.name : 'No client')}</b>${j.title ? ` <span class="muted">${esc(j.title)}</span>` : ''}
-      <div class="mono muted">${jobWhen(j)}${j.venue ? ' · ' + esc(j.venue) : ''}</div></div>
+    <div><b>${esc(c ? c.name : 'No client')}</b>${j.title ? ` <span class="muted">${esc(j.title)}</span>` : ''}${artOn() ? ' ' + kindTag(j) : ''}${j.briefNew ? ' <span class="tag sent">New info</span>' : ''}
+      <div class="mono muted">${isArt(j) ? 'Due ' + fmtDate(jobEnd(j)) : jobWhen(j)}${j.venue ? ' · ' + esc(j.venue) : ''}</div></div>
     <div class="right"><div class="amt">${+j.rate ? money(jobAmount(j)) : ''}</div><span class="tag ${{ pencil: 'draft', confirmed: 'sent', done: 'paid', invoiced: 'paid', cancelled: 'overdue' }[st]}">${st === 'pencil' ? 'pencil' : st}</span></div>
   </div>`;
 }
 function readyToInvoice() {
   const by = {};
-  S.jobs.filter(j => jobDone(j) && !j.invoiceId && +j.rate).forEach(j => (by[j.clientId] = by[j.clientId] || []).push(j));
-  return Object.entries(by).map(([cid, jobs]) => ({ clientId: cid, name: (clientById(cid) || {}).name || 'No client', jobs: sortJobs(jobs), amt: sum(jobs.map(jobAmount)) }));
+  S.jobs.filter(j => jobDone(j) && !j.invoiceId && +j.rate).forEach(j => { const k = j.clientId + '|' + (isArt(j) ? 'art' : 'tech'); (by[k] = by[k] || []).push(j); });
+  return Object.entries(by).map(([k, jobs]) => { const [cid, kind] = k.split('|');
+    return { clientId: cid, kind, name: (clientById(cid) || {}).name || 'No client', jobs: sortJobs(jobs), amt: r2(sum(jobs.map(jobAmount)) - sum(jobs.map(j => sum(depInvs(j).map(i => totals(i).sub))))) }; });
+}
+
+// ---------- deposits (art) ----------
+const depPct = j => j.deposit === '' || j.deposit == null ? +S.settings.artDeposit || 0 : +j.deposit || 0;
+const depAmount = j => r2(jobBase(j) * depPct(j) / 100);
+const depInvs = j => S.invoices.filter(i => i.depositFor === j.id);
+// confirmed art jobs with a fee and no deposit invoice yet
+const depositsDue = () => S.jobs.filter(j => isArt(j) && j.status === 'confirmed' && !j.invoiceId && +j.rate && depPct(j) > 0 && !depInvs(j).length && !j.noDeposit && !jobDone(j));
+function depositInvoice(j) {
+  const inv = blankInvoice(j.clientId);
+  inv.kind = 'art'; inv.depositFor = j.id;
+  inv.items = [{ desc: `Deposit (${depPct(j)}%), commission: ${j.title || 'artwork'}`, qty: 1, rate: depAmount(j) }];
+  inv.notes = `Balance of ${money(jobBase(j) - depAmount(j))} due on delivery.`;
+  return inv;
 }
 
 let cj = null;
@@ -819,13 +1056,17 @@ function jobSheet(arg, date) {
     start: date || today(), end: date || today(), allDay: false, call: '08:00', finish: '18:00',
     rate: S.settings.dayRate || '', rateType: 'day', status: 'confirmed', notes: ''
   };
-  if (!arg) { const c = clientById(cj.clientId); if (c && +c.dayRate) cj.rate = c.dayRate; }
+  if (!arg) { const c = clientById(cj.clientId); if (c && +c.dayRate) cj.rate = c.dayRate; if (isArt(c)) Object.assign(cj, { kind: 'art', rateType: 'fixed', allDay: true, rate: '' }); }
   const isNew = !S.jobs.some(j => j.id === cj.id);
+  // seen it now
+  if (cj.briefNew) { cj.briefNew = false; const sj = S.jobs.find(j => j.id === cj.id); if (sj) { sj.briefNew = false; save('jobs'); } }
+  const deps = depInvs(cj), art = isArt(cj);
   const opts = [...S.clients].sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === cj.clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const inv = cj.invoiceId && S.invoices.find(i => i.id === cj.invoiceId);
   openSheet(`
     ${head(isNew ? 'New job' : 'Job')}
     <label>Who for<select id="jClient">${cj.clientId ? '' : '<option value="">Pick a client</option>'}${opts}<option value="__new">+ New client</option></select></label>
+    ${artOn() || art ? `<label>Type<select id="jKind"><option value="tech">Technical</option><option value="art" ${art ? 'selected' : ''}>Art commission</option></select></label>` : ''}
     <label>What<input id="jTitle" value="${esc(cj.title)}" placeholder="e.g. LED tech, video op, show call"></label>
     <label>Where<input id="jVenue" value="${esc(cj.venue)}" placeholder="Venue or address"></label>
     <div class="grid2">
@@ -838,11 +1079,20 @@ function jobSheet(arg, date) {
       <label>Finish<input id="jFinish" type="time" value="${cj.finish || ''}"></label>
     </div>
     <div class="grid2">
-      <label>Rate £<input id="jRate" type="number" inputmode="decimal" step="any" value="${esc(cj.rate)}"></label>
+      <label><span id="jRateL">${art ? 'Fee' : 'Rate'}</span> £<input id="jRate" type="number" inputmode="decimal" step="any" value="${esc(cj.rate)}"></label>
       <label>Per<select id="jType">${[['day', 'Day'], ['half', 'Half day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${cj.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <p class="hint" id="jSum"></p>
-    <details class="more" ${+cj.dayHours || +cj.otRate ? 'open' : ''}><summary>Overtime</summary>
+    <div id="jArt" ${art ? '' : 'hidden'}>
+      <div class="grid2">
+        <label>Deposit %<input id="jDep" type="number" inputmode="decimal" step="any" value="${esc(cj.deposit ?? '')}" placeholder="${esc(S.settings.artDeposit || 0)}"></label>
+        <label>&nbsp;<span class="hint" id="jDepH" style="display:block;margin-top:10px"></span></label>
+      </div>
+      <label>Licence<textarea id="jLic" rows="3" placeholder="How they can use the work">${esc(cj.licence || '')}</textarea></label>
+      ${deps.length ? `<p class="hint">Deposit: ${deps.map(i => `<a href="#" data-act="openInv" data-id="${i.id}" class="red">${esc(i.number)}</a> ${money(totals(i).sub)} (${statusOf(i)})`).join(', ')}. Comes off the final invoice.</p>`
+        : !isNew && +cj.rate && depPct(cj) ? `<div class="actions"><button class="btn ghost sm" data-act="depInv" data-id="${cj.id}">Deposit invoice</button></div>` : ''}
+    </div>
+    <details class="more" id="jOtW" ${art ? 'hidden' : ''} ${+cj.dayHours || +cj.otRate ? 'open' : ''}><summary>Overtime</summary>
       <div class="grid2">
         <label>Hours in a day<input id="jDayH" type="number" inputmode="decimal" step="any" value="${esc(cj.dayHours || '')}"></label>
         <label>Overtime £/hr<input id="jOt" type="number" inputmode="decimal" step="any" value="${esc(cj.otRate || '')}"></label>
@@ -860,7 +1110,7 @@ function jobSheet(arg, date) {
       </div>
       <p class="hint">Added to the invoice as their own lines.</p>
     </details>
-    <details class="more" ${cj.contact || cj.phone || cj.parkInfo || cj.kit || cj.running ? 'open' : ''}><summary>On the day</summary>
+    <details class="more" id="jDayW" ${art ? 'hidden' : ''} ${cj.contact || cj.phone || cj.parkInfo || cj.kit || cj.running ? 'open' : ''}><summary>On the day</summary>
       <div class="grid2">
         <label>Contact<input id="jContact" value="${esc(cj.contact || '')}" placeholder="Name"></label>
         <label>Their phone<input id="jPhone" type="tel" value="${esc(cj.phone || '')}"></label>
@@ -872,6 +1122,7 @@ function jobSheet(arg, date) {
       <p class="hint">Goes in the calendar event too.</p>
     </details>
     <label>Status<select id="jStatus">${JOB_STATUS.map(([k, l]) => `<option value="${k}" ${cj.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${briefHtml(cj.brief, cj.facts, true)}
     <label>Notes<textarea id="jNotes" rows="2" placeholder="Contact on the day, parking, kit, PO number">${esc(cj.notes)}</textarea></label>
     <p class="small red" id="jClash"></p>
     ${inv ? `<p class="hint">On invoice <a href="#" data-act="openInv" data-id="${inv.id}" class="red">${esc(inv.number)}</a>.</p>` : ''}
@@ -885,15 +1136,23 @@ function jobSheet(arg, date) {
       readJob();
       const n = jobDays(cj).length, h = jobHours(cj), ot = jobOT(cj), ex = jobExtras(cj);
       const parts = [+cj.rate ? money(jobBase(cj)) : '', ot ? `${r2(ot * n)}h OT ${money(jobOTPay(cj))}` : '', ex ? `extras ${money(ex)}` : ''].filter(Boolean);
-      $('#jSum').textContent = `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${parts.length ? ' · ' + parts.join(' + ') + (parts.length > 1 ? ` = ${money(jobAmount(cj))}` : '') : ''}`;
+      $('#jSum').textContent = isArt(cj) && cj.rateType === 'fixed' ? (+cj.rate ? `Commission fee ${money(jobAmount(cj))}` : '') : `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${parts.length ? ' · ' + parts.join(' + ') + (parts.length > 1 ? ` = ${money(jobAmount(cj))}` : '') : ''}`;
       const dl = dayLen({ ...cj, dayHours: 0 }), auto = otRateOf({ ...cj, otRate: 0 });
       $('#jDayH').placeholder = String(+jobClient(cj).dayHours || +S.settings.dayHours || 10);
       $('#jOt').placeholder = auto ? String(auto) : 'none';
       $('#jOtHint').textContent = cj.rateType === 'hour' || cj.rateType === 'fixed' ? 'Overtime only applies to day and half-day rates.'
         : `Blank = your usual: ${dl}h ${cj.rateType === 'half' ? 'half ' : ''}day, then ${auto ? money(auto) + '/hr' : 'no overtime'}.`;
       const cl = cj.status === 'cancelled' ? [] : clashes(cj.start, jobEnd(cj), cj.id);
-      $('#jClash').textContent = cl.length ? 'Clashes with ' + clashText(cl) : '';
+      $('#jClash').textContent = cl.length && !isArt(cj) ? 'Clashes with ' + clashText(cl) : '';
+      $('#jDepH').textContent = isArt(cj) && +cj.rate && depPct(cj) ? `${money(depAmount(cj))} up front` : '';
     };
+    if ($('#jKind')) $('#jKind').onchange = () => {
+      const a = $('#jKind').value === 'art';
+      $('#jArt').hidden = !a; $('#jOtW').hidden = a; $('#jDayW').hidden = a; $('#jRateL').textContent = a ? 'Fee' : 'Rate';
+      if (a) { $('#jType').value = 'fixed'; $('#jAll').checked = true; $('#jTimes').hidden = true; }
+      upd();
+    };
+    $('#jDep').oninput = upd;
     $('#jAll').onchange = () => { $('#jTimes').hidden = $('#jAll').checked; upd(); };
     $('#jStart').onchange = () => { if ($('#jEnd').value < $('#jStart').value) $('#jEnd').value = $('#jStart').value; upd(); };
     ['jEnd', 'jCall', 'jFinish', 'jRate', 'jType', 'jDayH', 'jOt', 'jPd', 'jTravel', 'jParking', 'jHotel', 'jOther'].forEach(id => $('#' + id).oninput = upd);
@@ -915,7 +1174,8 @@ function readJob() {
     rate: $('#jRate').value, rateType: $('#jType').value, status: $('#jStatus').value, notes: $('#jNotes').value.trim(),
     dayHours: $('#jDayH').value, otRate: $('#jOt').value,
     perDiem: $('#jPd').value, travel: $('#jTravel').value, parking: $('#jParking').value, hotel: $('#jHotel').value, other: $('#jOther').value, otherDesc: $('#jOtherD').value.trim(),
-    contact: $('#jContact').value.trim(), phone: $('#jPhone').value.trim(), parkInfo: $('#jPark').value.trim(), kit: $('#jKit').value.trim(), running: $('#jRun').value.trim()
+    contact: $('#jContact').value.trim(), phone: $('#jPhone').value.trim(), parkInfo: $('#jPark').value.trim(), kit: $('#jKit').value.trim(), running: $('#jRun').value.trim(),
+    kind: $('#jKind') ? $('#jKind').value : cj.kind || 'tech', deposit: $('#jDep').value, licence: $('#jLic').value.trim()
   });
   if (cj.end < cj.start) cj.end = cj.start;
 }
@@ -924,7 +1184,8 @@ function readJob() {
 function jobLines(j) {
     const days = jobDays(j).length, what = [j.title || 'Work', j.venue].filter(Boolean).join(', ');
     const when = jobRange(j), out = [];
-    if (j.rateType === 'hour') out.push({ desc: `${what}, ${when}`, qty: r2(jobHours(j) * days), rate: +j.rate });
+    if (isArt(j) && j.rateType === 'fixed') out.push({ desc: `Commission: ${j.title || 'artwork'}, ${[j.venue, 'delivered ' + fmtDate(jobEnd(j))].filter(Boolean).join(', ')}`, qty: 1, rate: +j.rate });
+    else if (j.rateType === 'hour') out.push({ desc: `${what}, ${when}`, qty: r2(jobHours(j) * days), rate: +j.rate });
     else if (j.rateType === 'fixed') out.push({ desc: `${what}, ${when}`, qty: 1, rate: +j.rate });
     else out.push({ desc: `${what}${j.rateType === 'half' ? ' (half day)' : ''}, ${when}`, qty: days, rate: +j.rate });
     const ot = jobOT(j);
@@ -937,12 +1198,28 @@ function jobLines(j) {
     return out;
   }
 
-function invoiceFromJobs(clientId) {
-  const jobs = readyToInvoice().find(r => r.clientId === clientId);
+async function invoiceFromJobs(clientId, kind) {
+  const jobs = readyToInvoice().find(r => r.clientId === clientId && (!kind || r.kind === kind));
   if (!jobs) return;
   const inv = blankInvoice(clientId);
+  inv.kind = jobs.kind;
   inv.items = jobs.jobs.flatMap(jobLines);
   inv._jobs = jobs.jobs.map(j => j.id);
+  if (jobs.kind === 'art') {
+    inv.licence = jobs.jobs.map(j => j.licence).filter(Boolean).join('\n');
+    for (const j of jobs.jobs) {
+      // hand-made deposit invoice? offer to link it
+      if (!depInvs(j).length) {
+        const guess = S.invoices.find(i => i.clientId === j.clientId && !i.depositFor && i.status !== 'draft' && !S.jobs.some(x => x.invoiceId === i.id)
+          && /deposit/i.test(i.notes + ' ' + i.items.map(l => l.desc).join(' ')));
+        if (guess && await ask(`${guess.number} (${money(totals(guess).sub)}) for ${jobClient(j).name} mentions a deposit. Take it off this invoice?`, 'Take it off')) { guess.depositFor = j.id; save('invoices'); }
+      }
+      for (const d of depInvs(j)) {
+        if (d.status !== 'paid' && !await ask(`Deposit ${d.number} (${money(totals(d).sub)}) isn't marked paid yet. Take it off anyway?`, 'Take it off')) continue;
+        inv.items.push({ desc: `Less deposit paid, ${d.number}`, qty: 1, rate: -totals(d).sub });
+      }
+    }
+  }
   invoiceSheet(inv);
 }
 
@@ -955,10 +1232,10 @@ async function syncJobs(loud) {
   const lo = addDays(today(), -60), hi = addDays(today(), 400), items = [];
   S.jobs.filter(j => st.workCal && j.status !== 'cancelled' && jobEnd(j) >= lo && j.start <= hi).forEach(j => {
     const c = clientById(j.clientId);
-    const title = `${j.status === 'pencil' ? '(Pencil) ' : ''}${c ? c.name : 'Work'}${j.title ? ' – ' + j.title : ''}`;
+    const title = `${j.status === 'pencil' ? '(Pencil) ' : ''}${isArt(j) ? 'Art: ' : ''}${c ? c.name : 'Work'}${j.title ? ' – ' + j.title : ''}`;
     const desc = [j.title, +j.rate ? `${money(+j.rate)} per ${{ fixed: 'job', half: 'half day' }[j.rateType] || j.rateType}` : '',
       j.contact || j.phone ? `Contact: ${[j.contact, j.phone].filter(Boolean).join(' ')}` : '', j.parkInfo ? 'Parking: ' + j.parkInfo : '',
-      j.kit ? 'Kit: ' + j.kit : '', j.running ? 'Running order:\n' + j.running : '', j.notes].filter(Boolean).join('\n');
+      j.kit ? 'Kit: ' + j.kit : '', j.running ? 'Running order:\n' + j.running : '', (j.facts || []).join('\n'), j.notes].filter(Boolean).join('\n');
     if (j.allDay || !j.call) items.push({ id: j.id, t: title, sd: j.start, ed: addDays(jobEnd(j), 1), all: true, loc: j.venue, desc });
     else jobDays(j).forEach(d => {
       const ed = j.finish && j.finish <= j.call ? addDays(d, 1) : d;
@@ -1138,7 +1415,10 @@ function findDates(txt, base) {
 }
 
 function parseEnquiry(e) {
-  e = { ...e, body: quoteless(e.body) };
+  const arts = artAddrs();
+  const kind = e.art || (arts.length && String(e.to || '').split(/[,;]/).some(a => arts.includes(gkey(a)))) ? 'art' : 'tech';
+  // art: read the whole chain, newest first, so budgets/deadlines from earlier emails count
+  e = { ...e, body: kind === 'art' && e.msgs && e.msgs.length ? [...e.msgs].reverse().map(m => quoteless(m.body)).join('\n') : quoteless(e.body) };
   const txt = (e.subj + '\n' + e.body).replace(/\s+/g, ' ');
   const base = e.date || today();
   const fd = findDates(txt, base);
@@ -1194,14 +1474,72 @@ function parseEnquiry(e) {
   const client = clientForEmail(email);
   const guess = client ? client.name : (!dom || GENERIC.test(dom) ? fm[1] || email : dom.split('.')[0].replace(/[-_]/g, ' ').replace(/\b\w/g, x => x.toUpperCase()));
 
-  const title = e.subj.replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '').trim();
-  return { otRate, perDiem, dayHours, days: fd ? fd.days : null, mid: e.mid, id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
+  let title = e.subj.replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '').trim();
+  if (kind === 'art') title = title.replace(/^\s*(new\s+)?commission(ing)?(\s+(enquiry|inquiry|request|query))?\s*[:\-–—]?\s*/i, '').replace(/^\w/, c => c.toUpperCase()) || title;
+  // commissions are a fee for the whole thing unless they say hourly
+  if (kind === 'art' && rate && rateType !== 'hour') rateType = 'fixed';
+  const brief = briefLog(e.msgs && e.msgs.length ? e.msgs : [{ mid: e.mid, from: e.from, date: e.date, body: e.body }]);
+  return { kind, brief, facts: briefFacts(brief, kind), otRate, perDiem, dayHours, days: fd ? fd.days : null, mid: e.mid, id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
 }
 
 function possibleWork() {
   return (S.enq.list || []).filter(e => !S.enq.seen[e.id] && !NOT_WORK.from.test(e.from) && !NOT_WORK.subj.test(e.subj) && !/unsubscribe/i.test(e.body)).map(parseEnquiry)
-    .filter(p => p.start && !S.jobs.some(j => j.thread === p.id || (j.clientId && j.clientId === p.clientId && j.start === p.start)))
-    .sort((a, b) => a.start.localeCompare(b.start));
+    .filter(p => (p.start || isArt(p)) && !S.jobs.some(j => j.thread === p.id || (p.start && j.clientId && j.clientId === p.clientId && j.start === p.start)))
+    .sort((a, b) => (a.start || '9999').localeCompare(b.start || '9999'));
+}
+
+// ---------- the brief: their side of the email chain, tidied ----------
+function cleanMsg(b) {
+  let t = quoteless(String(b || '').replace(/\r/g, ''));
+  t = t.split(/\n--\s*\n|\nSent from my |\nGet Outlook for /)[0];
+  t = t.replace(/^\s*(hi|hey|hello|hiya|dear|morning|good (morning|afternoon|evening))\b[^\n]{0,40}\n/i, '');
+  // cut the sign off and everything under it
+  t = t.replace(/\n\s*(thanks|thank you|many thanks|thanks again|cheers|best( wishes)?|kind regards|warm regards|regards|all the best|speak soon|thx|ta|x+)[\s,.!]*(\n[\s\S]*)?$/i, '');
+  return t.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 1200);
+}
+function briefLog(msgs) {
+  return (msgs || []).map(m => ({ mid: m.mid, date: m.date, from: String(m.from || '').replace(/<.*>/, '').replace(/"/g, '').trim() || m.from, text: cleanMsg(m.body) })).filter(m => m.text);
+}
+const FORMATS = ['projection mapping', 'projection', 'mural', 'print', 'prints', 'poster', 'album cover', 'album art', 'cover art', 'artwork', 'visuals', 'live visuals', 'loop', 'loops', 'video', 'installation', 'exhibition', 'nft', 'canvas', 'animation', 'logo', 'led wall', 'led screen', 'stage design', 'merch'];
+const USES = ['social media', 'instagram', 'tiktok', 'youtube', 'website', 'commercial', 'advertising', 'exclusive', 'non-exclusive', 'merch', 'print run', 'streaming', 'broadcast', 'personal use'];
+// key bits pulled out of the chain, newest wins
+function briefFacts(log, kind) {
+  const txt = (log || []).map(l => l.text).join('\n'), low = txt.toLowerCase(), out = [];
+  let m;
+  const money_ = [...txt.matchAll(/(budget|fee|pay(?:ing)?|rate|offer(?:ing)?|around|up to)?[^£\n]{0,20}£\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?k?)/gi)];
+  if (kind === 'art' && money_.length) { const x = money_[money_.length - 1]; out.push(`${/budget/i.test(x[0]) ? 'Budget' : 'Money'}: £${x[2]}`); }
+  if ((m = /\b(?:deadline|needed by|need(?:s|ed)? (?:it|them|this)? ?by|due(?: by)?|ready by|delivered by|before)\s+(?:the\s+)?([^\n.,;]{3,30})/i.exec(txt))) out.push('Deadline: ' + m[1].trim());
+  if ((m = /\b(\d+(?:\.\d+)?\s?(?:x|×|by)\s?\d+(?:\.\d+)?\s?(?:mm|cm|m|px|in|inches|ft|metres|meters)?)\b/i.exec(txt)) || (m = /\b(A[0-6])\b/.exec(txt)) || (m = /\b(4k|1080p|hd|8k)\b/i.exec(txt))) out.push('Size: ' + m[1]);
+  const fm = FORMATS.filter(f => new RegExp('\\b' + f + '\\b').test(low));
+  if (fm.length) out.push('Format: ' + [...new Set(fm)].slice(0, 4).join(', '));
+  const us = USES.filter(u => new RegExp('\\b' + u + '\\b').test(low));
+  if (us.length) out.push('Use: ' + us.slice(0, 4).join(', '));
+  if (kind !== 'art' && (m = /\b(\d{1,2})\s*(?:crew|techs?|people)\b/i.exec(txt))) out.push('Crew: ' + m[1]);
+  return out;
+}
+function briefHtml(log, facts, open) {
+  if (!(log || []).length && !(facts || []).length) return '';
+  return `<details class="more brief" ${open ? 'open' : ''}><summary>Brief${log && log.length > 1 ? ` · ${log.length} emails` : ''}</summary>
+    ${(facts || []).length ? `<div class="mono muted" style="text-transform:none;margin:4px 0 8px">${facts.map(esc).join(' · ')}</div>` : ''}
+    ${(log || []).map(l => `<div class="bmsg"><div class="mono muted">${fmtDate(l.date)} · ${esc(String(l.from).split(/\s+/)[0])}</div><div class="small">${esc(l.text).replace(/\n/g, '<br>')}</div></div>`).join('')}
+  </details>`;
+}
+// new emails on a job's thread go onto its brief
+function updateBriefs() {
+  let n = 0;
+  S.jobs.forEach(j => {
+    if (!j.thread) return;
+    const e = (S.enq.list || []).find(x => x.id === j.thread);
+    if (!e || !e.msgs) return;
+    j.brief = j.brief || [];
+    const fresh = briefLog(e.msgs).filter(m => !j.brief.some(b => b.mid === m.mid));
+    if (!fresh.length) return;
+    j.brief.push(...fresh); j.brief = j.brief.slice(-20);
+    j.facts = briefFacts(j.brief, j.kind);
+    if (j.status !== 'cancelled') { j.briefNew = true; n++; }
+  });
+  if (n) { save('jobs'); queueJobSync(); }
+  return n;
 }
 
 // other jobs on the same days
@@ -1234,15 +1572,15 @@ function enqDateText(p) {
 }
 function fillReply(tpl, p) {
   const first = (p.from || '').trim().split(/\s+/)[0] || 'there';
-  return String(tpl || '').replace(/\{name\}/g, /@/.test(first) ? 'there' : first).replace(/\{date\}/g, enqDateText(p))
-    .replace(/\{me\}/g, (S.settings.name || S.settings.business || '').split(' ')[0] || '');
+  return String(tpl || '').replace(/\{name\}/g, /@/.test(first) ? 'there' : first).replace(/\{date\}/g, p.start ? enqDateText(p) : '')
+    .replace(/\{deposit\}/g, S.settings.artDeposit || 0).replace(/\{me\}/g, signOff(p));
 }
 // find or make the company for an enquiry, and remember the person
 function ensureClient(p) {
   let c = clientById(p.clientId) || clientForEmail(p.email);
   if (!c) {
     const dom = cleanDom(p.email);
-    c = { id: uid(), name: p.who, contact: '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry. Check the invoice email.', people: [],
+    c = { id: uid(), name: p.who, contact: isArt(p) && p.from && !/@/.test(p.from) ? p.from : '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry. Check the invoice email.', people: [], kind: p.kind || 'tech',
       domains: dom && !GENERIC.test(dom) ? dom : '' };
     S.clients.push(c);
   }
@@ -1254,11 +1592,20 @@ function jobFromEnquiry(p) {
   const cid = ensureClient(p);
   const notes = [`From email: "${p.subj}" (${p.from || p.email}, ${fmtDate(p.mailDate)})`,
     p.days ? 'Days mentioned: ' + p.days.map(d => fmtDate(d).replace(/ \d{4}$/, '')).join(', ') : ''].filter(Boolean).join('\n');
-  jobSheet({ id: uid(), clientId: cid, title: p.title.slice(0, 60), venue: p.venue, start: p.start, end: p.end || p.start,
+  const art = isArt(p), use = (p.facts || []).find(f => /^Use: /.test(f));
+  const common = { id: uid(), kind: art ? 'art' : 'tech', clientId: cid, title: p.title.slice(0, 60), venue: art ? '' : p.venue, status: 'pencil',
+    notes, thread: p.id, mid: p.mid, bookerName: p.from && !/@/.test(p.from) ? p.from : '', bookerEmail: p.email,
+    brief: p.brief || [], facts: p.facts || [] };
+  if (art) {
+    const d = p.end || p.start || addDays(today(), 28);
+    jobSheet({ ...common, start: d, end: d, allDay: true, call: '', finish: '', rate: p.rate || '', rateType: p.rate ? p.rateType : 'fixed', deposit: '',
+      licence: String(S.settings.artLicence || '').replace(/\{use\}/g, use ? use.slice(5) : 'the agreed purpose').replace(/\{brand\}/g, S.settings.artBrand || 'the artist') });
+    return;
+  }
+  jobSheet({ ...common, start: p.start, end: p.end || p.start,
     allDay: !p.call, call: p.call || '08:00', finish: p.finish || (p.call ? '' : '18:00'),
-    rate: p.rate || (clientById(cid) || {}).dayRate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', status: 'pencil',
-    otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '',
-    notes, thread: p.id, mid: p.mid, bookerName: p.from && !/@/.test(p.from) ? p.from : '', bookerEmail: p.email });
+    rate: p.rate || (clientById(cid) || {}).dayRate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day',
+    otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '' });
 }
 function openThread(id) {
   const em = (S.settings.email || '').trim();
@@ -1268,9 +1615,9 @@ function openThread(id) {
 // reply sheet: edit, send, then (for yes) open the job
 function replySheet(p, yes) {
   openSheet(`
-    ${head(yes ? "Reply: I'm free" : "Reply: can't do it")}
-    <p class="hint">Goes back to ${esc(p.from || p.email)} in the same email thread, from your work Gmail.</p>
-    <label>Message<textarea id="rBody" rows="9">${esc(fillReply(yes ? S.settings.replyYes : S.settings.replyNo, p))}</textarea></label>
+    ${head(isArt(p) ? (yes ? 'Reply: interested' : 'Reply: turn down') : yes ? "Reply: I'm free" : "Reply: can't do it")}
+    <p class="hint">Goes back to ${esc(p.from || p.email)} in the same email thread, from your ${isArt(p) && S.settings.artEmail ? 'art address' : 'work Gmail'}.</p>
+    <label>Message<textarea id="rBody" rows="9">${esc(fillReply(isArt(p) ? (yes ? S.settings.artReplyYes : S.settings.artReplyNo) : yes ? S.settings.replyYes : S.settings.replyNo, p))}</textarea></label>
     <div class="actions">
       <button class="btn solid" data-act="replySend" data-id="${esc(p.id)}" data-yes="${yes ? 1 : ''}">${yes ? 'Send & pencil it in' : 'Send'}</button>
       ${yes ? `<button class="btn ghost" data-act="enqAdd" data-id="${esc(p.id)}">Just pencil it in</button>` : ''}
@@ -1281,7 +1628,7 @@ async function checkMail(loud) {
   const st = S.settings;
   if (!st.scanMail || !st.scriptUrl) { if (loud) toast('Set up the Google script first (Settings)'); return; }
   try {
-    const j = await callScript(st.scriptUrl, { token: st.scriptToken, scanEnquiries: 21 });
+    const j = await callScript(st.scriptUrl, { token: st.scriptToken, scanEnquiries: { days: 21, art: artAddrs() } });
     if (!j.ok || !j.mails) throw new Error(j.error || 'needs update');
     S.enq.list = j.mails; S.enq.at = Date.now();
     callScript(st.scriptUrl, { token: st.scriptToken, scanRemit: 30 }).then(r => { if (r.ok && r.mails) { S.pay.remit = r.mails; save('pay'); if ($('#sheet').hidden) render(); } }).catch(() => {});
@@ -1289,10 +1636,11 @@ async function checkMail(loud) {
     const ids = new Set(j.mails.map(m => m.id));
     Object.keys(S.enq.seen).forEach(k => { if (!ids.has(k)) delete S.enq.seen[k]; });
     save('enq');
+    const nb = updateBriefs();
     if ($('#sheet').hidden) render();
     if (loud) {
       const n = possibleWork().length, u = followUps().length;
-      const bits = [n ? `${n} possible job${n === 1 ? '' : 's'}` : '', u ? `${u} update${u === 1 ? '' : 's'} on your pencils` : ''].filter(Boolean);
+      const bits = [n ? `${n} possible job${n === 1 ? '' : 's'}` : '', u ? `${u} update${u === 1 ? '' : 's'} on your pencils` : '', nb ? `new info on ${nb} job${nb === 1 ? '' : 's'}` : ''].filter(Boolean);
       toast(bits.length ? bits.join(' and ') : 'Nothing new in your inbox');
     }
   } catch (e) {
@@ -1306,7 +1654,7 @@ const lateFeeFor = t => t < 1000 ? 40 : t < 10000 ? 70 : 100;
 function chaseSheet(id) {
   const inv = S.invoices.find(i => i.id === id); if (!inv) return;
   const c = clientById(inv.clientId) || {}, st = S.settings, t = totals(inv).total, fee = lateFeeFor(t);
-  const body = String(st.chaseBody || '').replace(/\{(\w+)\}/g, (m, k) => ({ client: c.contact || c.name || 'there', number: inv.number, total: money(t), due: fmtDate(inv.due), days: daysLate(inv), name: st.name || st.business }[k] ?? m));
+  const body = String(st.chaseBody || '').replace(/\{(\w+)\}/g, (m, k) => ({ client: c.contact || c.name || 'there', number: inv.number, total: money(t), due: fmtDate(inv.due), days: daysLate(inv), name: isArt(inv) ? signOff(inv) : st.name || st.business }[k] ?? m));
   openSheet(`
     ${head('Chase ' + esc(inv.number))}
     <p class="hint">To ${esc(c.email || 'no invoice email set')}${c.cc ? ' · CC ' + esc(c.cc) : ''}. ${daysLate(inv)} days overdue${(inv.chased || []).length ? `, last chased ${fmtDate(inv.chased[inv.chased.length - 1])}` : ''}.</p>
@@ -1327,7 +1675,7 @@ function pencilSheet(id) {
   const c = jobClient(j), to = j.bookerEmail || c.email || '';
   const first = (j.bookerName || c.contact || '').split(' ')[0] || 'there';
   const body = String(S.settings.pencilBody || '').replace(/\{name\}/g, first).replace(/\{date\}/g, jobRange(j).replace(/ \d{4}$/, ''))
-    .replace(/\{me\}/g, (S.settings.name || '').split(' ')[0]);
+    .replace(/\{me\}/g, signOff(j));
   openSheet(`
     ${head('Check in on this pencil')}
     <p><b>${esc(c.name || 'Job')}</b> <span class="muted">${jobWhen(j)}</span></p>
@@ -1341,20 +1689,22 @@ function pencilSheet(id) {
 let qd = null;
 function quoteSheet(p) {
   const c = clientById(p.clientId) || clientForEmail(p.email) || {};
-  qd = { p, j: { clientId: c.id || '', title: p.title, venue: p.venue, start: p.start, end: p.end || p.start, allDay: !p.call, call: p.call || '', finish: p.finish || '',
-    rate: p.rate || c.dayRate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '' } };
+  const art = isArt(p), d = p.end || p.start || addDays(today(), 28);
+  qd = { p, j: { kind: art ? 'art' : 'tech', clientId: c.id || '', title: p.title, venue: art ? '' : p.venue, start: art ? d : p.start, end: art ? d : p.end || p.start, allDay: art || !p.call, call: p.call || '', finish: p.finish || '',
+    rate: p.rate || (art ? '' : c.dayRate || S.settings.dayRate || ''), rateType: p.rate ? p.rateType : art ? 'fixed' : 'day', otRate: p.otRate || '', perDiem: p.perDiem || '', dayHours: p.dayHours || '' } };
   openSheet(`
     ${head('Quote')}
-    <p><b>${esc(p.who)}</b> <span class="muted">${enqDateText(p).replace(/^on /, '')}${p.call ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span></p>
+    <p><b>${esc(p.who)}</b> <span class="muted">${p.start ? enqDateText(p).replace(/^on /, '') : ''}${p.call && !art ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span></p>
     <div class="grid2">
-      <label>Rate £<input id="qRate" type="number" inputmode="decimal" step="any" value="${esc(qd.j.rate)}"></label>
+      <label>${art ? 'Fee' : 'Rate'} £<input id="qRate" type="number" inputmode="decimal" step="any" value="${esc(qd.j.rate)}"></label>
       <label>Per<select id="qType">${[['day', 'Day'], ['half', 'Half day'], ['hour', 'Hour'], ['fixed', 'Whole job']].map(([k, l]) => `<option value="${k}" ${qd.j.rateType === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Per diem £/day<input id="qPd" type="number" inputmode="decimal" step="any" value="${esc(qd.j.perDiem)}"></label>
       <label>Travel £<input id="qTravel" type="number" inputmode="decimal" step="any" value=""></label>
     </div>
     <div class="tots" id="qTots"></div>
     <label>Notes on the quote<textarea id="qNotes" rows="2"></textarea></label>
-    <label>Email<textarea id="qBody" rows="7">${esc(fillReply(S.settings.quoteBody, p))}</textarea></label>
+    ${art ? `<label>Licence<textarea id="qLic" rows="3">${esc(String(S.settings.artLicence || '').replace(/\{use\}/g, ((p.facts || []).find(f => /^Use: /.test(f)) || 'Use: the agreed purpose').slice(5)).replace(/\{brand\}/g, S.settings.artBrand || 'the artist'))}</textarea></label>` : ''}
+    <label>Email<textarea id="qBody" rows="7">${esc(fillReply(art ? S.settings.artQuoteBody : S.settings.quoteBody, p))}</textarea></label>
     <div class="actions"><button class="btn solid" data-act="quoteSend">Send quote & pencil it in</button><button class="btn ghost" data-act="quotePdf">Preview PDF</button></div>`, () => {
     const upd = () => {
       Object.assign(qd.j, { rate: $('#qRate').value, rateType: $('#qType').value, perDiem: $('#qPd').value, travel: $('#qTravel').value });
@@ -1367,8 +1717,11 @@ function quoteSheet(p) {
 }
 function quoteDoc() {
   const st = S.settings, j = qd.j, dl = dayLen(j), ot = otRateOf(j);
-  const terms = (j.rateType === 'day' || j.rateType === 'half') && ot ? `Day rate covers ${dl} hours. Overtime after that is ${money(ot)} per hour.` : '';
-  return { id: uid(), kind: 'quote', number: (st.quotePrefix || 'Q-') + String(+st.nextQuote || 1).padStart(4, '0'), clientId: j.clientId,
+  const art = isArt(j), pct = +st.artDeposit || 0;
+  const terms = art ? '' : (j.rateType === 'day' || j.rateType === 'half') && ot ? `Day rate covers ${dl} hours. Overtime after that is ${money(ot)} per hour.` : '';
+  const total = sum(jobLines(j).map(l => l.qty * l.rate));
+  return { id: uid(), kind: art ? 'art' : 'tech', quote: true, licence: art && $('#qLic') ? $('#qLic').value.trim() : '',
+    terms: art ? (pct ? `${pct}% deposit (${money(total * pct / 100)}) to start, the rest on delivery.` : 'Payment on delivery.') : 'Final invoice reflects actual hours worked.', number: (st.quotePrefix || 'Q-') + String(+st.nextQuote || 1).padStart(4, '0'), clientId: j.clientId,
     date: today(), due: addDays(today(), +st.quoteValid || 14), items: jobLines(j), notes: [terms, $('#qNotes').value.trim()].filter(Boolean).join('\n'),
     vatRate: st.vatReg ? +st.vatRate || 0 : 0 };
 }
@@ -1472,7 +1825,8 @@ function earningsCard() {
   for (let i = 11; i >= 0; i--) { const d = new Date(td.slice(0, 7) + '-15T12:00'); d.setMonth(d.getMonth() - i); months.push(iso(d).slice(0, 7)); }
   const paid = S.invoices.filter(i => i.status === 'paid' && i.paidAt);
   const by = months.map(m => sum(paid.filter(i => i.paidAt.startsWith(m)).map(i => totals(i).sub)));
-  const max = Math.max(...by, 1);
+  const byArt = months.map(m => sum(paid.filter(i => isArt(i) && i.paidAt.startsWith(m)).map(i => totals(i).sub)));
+  const max = Math.max(...by, 1), artAll = sum(byArt);
   const ty = yearData(taxYearOf(td)), perC = {};
   ty.incInv.forEach(i => { perC[i.clientId] = (perC[i.clientId] || 0) + totals(i).sub; });
   const top = Object.entries(perC).sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -1480,8 +1834,9 @@ function earningsCard() {
   const conf = live.filter(j => j.status === 'confirmed' && j.start <= addDays(td, 90)), pen = live.filter(j => j.status === 'pencil');
   if (!paid.length && !live.length) return '';
   return `<div class="card"><h3>Earnings</h3>
-    <div class="bars">${by.map((v, i) => `<div class="bar" title="${money(v)}"><i style="height:${Math.round(v / max * 100)}%"></i><span>${new Date(months[i] + '-15T12:00').toLocaleDateString('en-GB', { month: 'narrow' })}</span></div>`).join('')}</div>
-    <p class="small muted" style="margin-top:6px">Paid in the last 12 months: <b>${money(sum(by))}</b></p>
+    <div class="bars">${by.map((v, i) => `<div class="bar" title="${money(v)}${byArt[i] ? ` (art ${money(byArt[i])})` : ''}">${byArt[i] ? `<i class="art" style="height:${Math.round(byArt[i] / max * 100)}%"></i>` : ''}<i style="height:${Math.round((v - byArt[i]) / max * 100)}%"></i><span>${new Date(months[i] + '-15T12:00').toLocaleDateString('en-GB', { month: 'narrow' })}</span></div>`).join('')}</div>
+    <p class="small muted" style="margin-top:6px">Paid in the last 12 months: <b>${money(sum(by))}</b>${artAll ? ` · <span class="red">■</span> Technical ${money(sum(by) - artAll)} · <span class="artc">■</span> Art ${money(artAll)}` : ''}</p>
+    ${ty.incArt ? `<p class="small muted">This tax year: Technical ${money(ty.income - ty.incArt)} · Art ${money(ty.incArt)}</p>` : ''}
     <div class="stats" style="margin-top:10px">${stat('Booked, next 90 days', money(sum(conf.map(jobAmount))))}${stat('Pencilled', money(sum(pen.map(jobAmount))))}</div>
     ${top.length ? `<div class="sec" style="margin-top:14px">Top clients ${tyLabel(ty.y)}</div>${top.map(([cid, v]) => `<div class="row spread small" style="padding:4px 0"><span>${esc((clientById(cid) || {}).name || 'Unknown')}</span><span class="amt">${money(v)}</span></div>`).join('')}` : ''}
   </div>`;
@@ -1531,6 +1886,7 @@ function clientSheet(id, after, back) {
   openSheet(`
     ${head(id ? esc(cc.name) : 'New client')}
     <label>Company / name<input id="cName" value="${esc(cc.name)}" autocomplete="organization"></label>
+    ${artOn() || isArt(cc) ? `<label>Usually<select id="cKind"><option value="tech">Technical work</option><option value="art" ${isArt(cc) ? 'selected' : ''}>Art commissions</option></select></label>` : ''}
     <label>Invoice email (accounts)<input id="cEmail" type="email" inputmode="email" value="${esc(cc.email)}" placeholder="accounts@company.co.uk"></label>
     <p class="hint">Invoices and payment reminders only go here.</p>
     <label>Accounts contact name<input id="cContact" value="${esc(cc.contact)}" placeholder="Used in the invoice email greeting"></label>
@@ -1766,6 +2122,15 @@ const SET_FIELDS = [
   ['quoteBody', 'Quote email', 'textarea', '{name} {date} {me}'],
   ['#Replies to enquiries'],
   ['replyYes', '"I\'m free" reply', 'textarea'], ['replyNo', '"Can\'t do it" reply', 'textarea', '{name} = their first name, {date} = the dates, {me} = your first name.'],
+  ['#Art (Ritual Syntax)', 'Mail sent to your art address gets labelled Art. Art invoices use the sigil design and go out from the art address (add it under Send mail as in your work Gmail).'],
+  ['artEmail', 'Art email address', 'email', 'The art Gmail that forwards to your work account.'],
+  ['artBrand', 'Art trading name'], ['artTagline', 'Tagline on art invoices'], ['artWebsite', 'Website on art invoices'],
+  ['artSign', 'Sign art emails as', 'text', 'Used for {me} and {name} in art emails.'],
+  ['artDeposit', 'Deposit % on commissions', 'number', '0 = no deposit.'],
+  ['artLicence', 'Default licence', 'textarea', '{use} = how they said they\'ll use it, {brand} = your art name.'],
+  ['artFooter', 'Art invoice footer'],
+  ['artReplyYes', '"Interested" reply', 'textarea'], ['artReplyNo', '"Turn down" reply', 'textarea'],
+  ['artQuoteBody', 'Art quote email', 'textarea', '{name} {me} {deposit}'],
   ['#Email sending', 'Paste your Google mail script URL and token (see README). Leave blank to use the share sheet instead. Templates can use {number} {client} {total} {due} {date} {name} {business}.'],
   ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'], ['bccSelf', 'BCC me a copy', 'check'],
   ['subject', 'Subject'], ['body', 'Message', 'textarea']
@@ -1777,7 +2142,7 @@ function settingsSheet() {
     if (k[0] === '#') return `<div class="sec">${k.slice(1)}</div>${label ? `<p class="hint">${esc(label)}</p>` : ''}`;
     const v = st[k];
     if (type === 'check') return `<label class="check"><input type="checkbox" id="s_${k}" ${v ? 'checked' : ''}>${label}</label>`;
-    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${/^(body|reply|chase|pencil|quote)/.test(k) ? 6 : 3}">${esc(v)}</textarea></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
+    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${/^(body|reply|chase|pencil|quote|artReply|artQuote)/.test(k) ? 6 : 3}">${esc(v)}</textarea></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
     if (type === 'select') return `<label>${label}<select id="s_${k}">${extra.map(([o, t]) => `<option value="${o}" ${v === o ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     return `<label>${label}<input id="s_${k}" type="${type}" ${type === 'number' ? 'inputmode="decimal" step="any"' : ''} value="${esc(v)}"></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
   };
@@ -1844,9 +2209,10 @@ function importBackup() {
 function exportCsv() {
   const t = yearData(viewYear), cash = S.settings.basis === 'cash';
   const rows = [['Type', 'Date', 'Ref', 'Client / supplier', 'Category', 'Self Assessment box', 'Net', 'VAT', 'Gross', 'Notes']];
+  // income category says tech or art so it can be split later
   t.incInv.forEach(i => {
     const x = totals(i), c = clientById(i.clientId);
-    rows.push(['Income', cash ? i.paidAt : i.date, i.number, c ? c.name : '', 'Sales', 'Turnover', x.sub, x.vat, x.total, i.notes]);
+    rows.push(['Income', cash ? i.paidAt : i.date, i.number, c ? c.name : '', isArt(i) ? 'Sales: art' : 'Sales: technical', 'Turnover', x.sub, x.vat, x.total, i.notes]);
   });
   t.exps.forEach(e => {
     const m = e.cat === 'mileage';
@@ -1957,7 +2323,9 @@ const ACTS = {
     if (!await ask('Delete this job? It comes off your calendar too.', 'Delete')) return;
     S.jobs = S.jobs.filter(j => j.id !== cj.id); save('jobs'); queueJobSync(); closeSheet(true); render();
   },
-  jobsToInv: d => invoiceFromJobs(d.c),
+  jobsToInv: d => invoiceFromJobs(d.c, d.k),
+  kindF: d => { kindF = d.f; render(); },
+  depInv: d => { const j = S.jobs.find(x => x.id === d.id); if (j) invoiceSheet(depositInvoice(j)); },
   checkMail: (d, el, e) => { if (e) e.preventDefault(); toast('Checking your inbox…'); checkMail(true); },
   enqIgnore: d => { S.enq.seen[d.id] = 'ignored'; save('enq'); render(); },
   enqMail: d => openThread(d.id),
@@ -1976,11 +2344,13 @@ const ACTS = {
     busy(btn, 'Sending…');
     try {
       const doc = await buildPdf(q);
-      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body, pdf: doc.output('datauristring').split(',').pop(), filename: q.number + '.pdf' } });
+      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body, ...sender(p), pdf: doc.output('datauristring').split(',').pop(), filename: q.number + '.pdf' } });
       if (!j.ok) throw new Error(j.error || 'Script said no');
+      warnLater(j);
     } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send quotes' : 'Not sent. ' + e.message, 7000); return; }
     S.settings.nextQuote = (+S.settings.nextQuote || 1) + 1; save('settings');
     jobFromEnquiry({ ...p, clientId: qd.j.clientId, rate: qd.j.rate, rateType: qd.j.rateType, perDiem: qd.j.perDiem });
+    if (q.licence) { cj.licence = q.licence; $('#jLic').value = q.licence; }
     if (+qd.j.travel) { cj.travel = qd.j.travel; }
     cj.notes = [cj.notes, `Quoted ${q.number}: ${money(sum(q.items.map(l => l.qty * l.rate)))}`].filter(Boolean).join('\n');
     $('#jNotes').value = cj.notes;
@@ -1999,8 +2369,9 @@ const ACTS = {
     busy(btn, 'Sending…');
     try {
       const pdf = $('#chPdf').checked ? (await buildPdf(inv)).output('datauristring').split(',').pop() : '';
-      const j = await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: c.email, cc: c.cc || '', subject: $('#chSubj').value, body, fromName: st.business || st.name, replyTo: st.email, pdf, filename: inv.number + '.pdf' } });
+      const j = await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: c.email, cc: c.cc || '', subject: $('#chSubj').value, body, ...sender(inv), pdf, filename: inv.number + '.pdf' } });
       if (!j.ok) throw new Error(j.error || 'Script said no');
+      warnLater(j);
     } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send reminders' : 'Not sent. ' + e.message, 7000); return; }
     inv.chased = [...(inv.chased || []), today()]; save('invoices');
     closeSheet(true); render(); toast('Reminder sent to ' + c.email);
@@ -2011,9 +2382,10 @@ const ACTS = {
     const j = S.jobs.find(x => x.id === d.id), c = jobClient(j), st = S.settings, body = $('#pnBody').value.trim();
     busy(btn, 'Sending…');
     try {
-      const r = j.thread ? await callScript(st.scriptUrl, { token: st.scriptToken, replyEnquiry: { id: j.thread, body } })
-        : await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: j.bookerEmail || c.email, subject: $('#pnSubj').value, body, fromName: st.business || st.name, replyTo: st.email } });
+      const r = j.thread ? await callScript(st.scriptUrl, { token: st.scriptToken, replyEnquiry: { id: j.thread, body, ...sender(j) } })
+        : await callScript(st.scriptUrl, { token: st.scriptToken, sendPlain: { to: j.bookerEmail || c.email, subject: $('#pnSubj').value, body, ...sender(j) } });
       if (!r.ok) throw new Error(r.error || 'Script said no');
+      warnLater(r);
     } catch (e) { busy(btn); toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update' : 'Not sent. ' + e.message, 7000); return; }
     j.nudgedAt = Date.now(); save('jobs'); closeSheet(true); render(); toast('Sent');
   },
@@ -2076,8 +2448,9 @@ const ACTS = {
     const body = $('#rBody').value.trim(); if (!body) { toast('Write something first'); return; }
     busy(btn, 'Sending…');
     try {
-      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body } });
+      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body, ...sender(p) } });
       if (!j.ok) throw new Error(j.error || 'Script said no');
+      warnLater(j);
     } catch (e) {
       busy(btn);
       toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send replies' : 'Not sent. ' + e.message, 7000);
@@ -2097,6 +2470,7 @@ const ACTS = {
   syncWork: () => { S.settings = readSettings(); save('settings'); syncJobs(true); },
   saveClient: keepOpen => {
     cc.name = $('#cName').value.trim(); cc.contact = $('#cContact').value.trim();
+    if ($('#cKind')) cc.kind = $('#cKind').value;
     cc.email = $('#cEmail').value.trim(); cc.cc = $('#cCc').value.trim();
     cc.address = $('#cAddr').value.trim(); cc.notes = $('#cNotes').value.trim();
     cc.dayRate = $('#cRate').value; cc.dayHours = $('#cDayH').value; cc.otRate = $('#cOt').value;
@@ -2151,6 +2525,7 @@ const ACTS = {
   saveSettings: () => {
     const st = readSettings();
     if (st.email && !emailOk(st.email)) { toast('Your email looks wrong'); return; }
+    if (st.artEmail && !st.artEmail.split(/[\s,;]+/).filter(Boolean).every(emailOk)) { toast('Your art email looks wrong'); return; }
     if (st.scriptUrl && !/^https:\/\/script\.google\.com\//.test(st.scriptUrl)) { toast('Mail script URL should start https://script.google.com/'); return; }
     S.settings = st; save('settings'); closeSheet(true); render(); toast('Saved');
   },
