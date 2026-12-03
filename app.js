@@ -489,7 +489,7 @@ const VIEWS = {
       ${miles.length ? `<div class="card"><h3>Mileage to claim</h3>${miles.map(j => `<div class="item" data-act="mileOpen" data-id="${j.id}"><div><b>${esc(jobClient(j).name || 'Job')}</b> <span class="muted">${jobRange(j)}</span>
           <div class="mono muted" style="text-transform:none">${esc(j.venue)}</div></div><div class="right"><span class="tag sent">Claim</span></div></div>`).join('')}</div>` : ''}
       ${ready.length ? `<div class="card warn"><h3>Ready to invoice</h3>${ready.map(r => `
-        <div class="item" data-act="jobsToInv" data-c="${r.clientId}" data-k="${r.kind}"><div><b>${esc(r.name)}</b>${artOn() ? ' ' + kindTag(r) : ''}
+        <div class="item" data-act="${clientById(r.clientId) ? 'jobsToInv' : 'openJob'}" data-c="${r.clientId}" data-k="${r.kind}" data-id="${r.jobs[0].id}"><div><b>${esc(r.name)}</b>${artOn() ? ' ' + kindTag(r) : ''}
           <div class="mono muted">${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} done, not invoiced</div></div>
           <div class="right"><div class="amt">${money(r.amt)}</div><span class="tag sent">Invoice</span></div></div>`).join('')}</div>` : ''}
       <div class="card"><h3>Coming up</h3>${upcoming.length ? upcoming.map(jobRow).join('') : '<div class="empty">Nothing booked. Tap a day to add a job.</div>'}</div>`;
@@ -604,11 +604,11 @@ function closeSheet(done) {
 }
 const head = (title, extra = '') => `<div class="sheet-head"><h2>${title}</h2>${extra}<button class="x" data-act="closeSheet">✕</button></div>`;
 
-function ask(msg, yes = 'Yes') {
+function ask(msg, yes = 'Yes', no = 'Cancel') {
   return new Promise(res => {
     const el = $('#dialog');
     el.innerHTML = `<div class="dlg"><p>${esc(msg)}</p><div class="row">
-      <button class="btn ghost" id="dNo">Cancel</button><button class="btn solid" id="dYes">${esc(yes)}</button></div></div>`;
+      <button class="btn ghost" id="dNo">${esc(no)}</button><button class="btn solid" id="dYes">${esc(yes)}</button></div></div>`;
     el.hidden = false;
     $('#dNo').onclick = () => { el.hidden = true; res(false); };
     $('#dYes').onclick = () => { el.hidden = true; res(true); };
@@ -2371,7 +2371,12 @@ const ACTS = {
   delInv: async () => {
     if (!await ask(`Delete ${cur.number}? Can't undo.`, 'Delete')) return;
     S.invoices = S.invoices.filter(i => i.id !== cur.id); save('invoices');
-    S.jobs.forEach(j => { if (j.invoiceId === cur.id) delete j.invoiceId; }); save('jobs');
+    // jobs on it: bin them too or put them back to invoice again
+    const js = S.jobs.filter(j => j.invoiceId === cur.id);
+    if (js.length && await ask(`${js.length} job${js.length === 1 ? ' was' : 's were'} on this invoice. Delete ${js.length === 1 ? 'it' : 'them'} too, or keep ${js.length === 1 ? 'it' : 'them'} to invoice again?`, 'Delete too', 'Keep')) {
+      S.jobs = S.jobs.filter(j => j.invoiceId !== cur.id); queueJobSync();
+    } else js.forEach(j => delete j.invoiceId);
+    save('jobs');
     closeSheet(true); render();
   },
 
@@ -2582,7 +2587,10 @@ const ACTS = {
   delClient: async () => {
     if (S.invoices.some(i => i.clientId === cc.id)) { toast('Has invoices. Delete those first.'); return; }
     if (!await ask(`Delete ${cc.name}?`, 'Delete')) return;
-    S.clients = S.clients.filter(c => c.id !== cc.id); save('clients'); closeSheet(true); render();
+    S.clients = S.clients.filter(c => c.id !== cc.id); save('clients');
+    const js = S.jobs.filter(j => j.clientId === cc.id);
+    if (js.length && await ask(`Delete their ${js.length} job${js.length === 1 ? '' : 's'} too?`, 'Delete too', 'Keep')) { S.jobs = S.jobs.filter(j => j.clientId !== cc.id); save('jobs'); queueJobSync(); }
+    closeSheet(true); render();
   },
 
   newExp: () => expenseSheet(),
