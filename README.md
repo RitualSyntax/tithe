@@ -51,6 +51,10 @@ Turn it off in Settings.
 
 This needs the latest `mail-script/Code.gs` (paste it in, put your token back, then Deploy → Manage deployments → New version).
 
+## Invoice look
+
+Invoices and quotes use the Sigil layout: the sigil and your trading name in Spectral, with small mono labels and red accents. Set an optional **Tagline** (e.g. "Video · LED · Live production") and **Website** in Settings → Your details.
+
 ## Clients are companies
 
 A client can have lots of people emailing you from different addresses, and a separate accounts address for invoices:

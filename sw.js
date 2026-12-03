@@ -1,7 +1,7 @@
 // offline cache. bump V when shipping changes
-const V = 'tithe-v11';
+const V = 'tithe-v12';
 const CDN = 'tithe-cdn';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/redaction50.woff2'];
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/redaction50.woff2', 'fonts/spectral.ttf', 'fonts/spectral-600.ttf', 'fonts/plexmono.ttf', 'fonts/plexmono-600.ttf'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)));

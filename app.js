@@ -616,108 +616,156 @@ function fill(tpl, inv) {
   return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => k in map ? map[k] : m);
 }
 
+// pdf fonts: spectral + plex mono, fetched once and kept as base64
+const PDF_FONTS = [['spectral.ttf', 'Spectral', 'normal'], ['spectral-600.ttf', 'Spectral', 'bold'], ['plexmono.ttf', 'Plex', 'normal'], ['plexmono-600.ttf', 'Plex', 'bold']];
+let pdfFontData = null;
+async function pdfFonts() {
+  if (pdfFontData) return pdfFontData;
+  try {
+    pdfFontData = await Promise.all(PDF_FONTS.map(async ([f]) => {
+      const buf = new Uint8Array(await (await fetch('fonts/' + f)).arrayBuffer());
+      let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }));
+  } catch (e) { pdfFontData = false; }
+  return pdfFontData;
+}
+
+// little sigil, drawn with lines. size = width in mm
+function pdfSigil(doc, x, y, size, col) {
+  const k = size / 32, P = (a, b) => [x + a * k, y + b * k];
+  doc.setDrawColor(...col); doc.setFillColor(...col); doc.setLineWidth(Math.max(.25, 1.3 * k));
+  doc.circle(...P(16, 16), 13 * k, 'S');
+  doc.triangle(...P(5.5, 10), ...P(26.5, 10), ...P(16, 28), 'S');
+  doc.line(...P(16, 2), ...P(16, 30));
+  doc.circle(...P(16, 16), 1.7 * k, 'F');
+}
+
 async function buildPdf(inv) {
   await loadScript(JSPDF_URL);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const st = S.settings, c = clientById(inv.clientId) || {}, t = totals(inv);
-  const L = 18, RR = 192, W = RR - L;
-  const red = [196, 0, 0], ink = [22, 22, 22], grey = [115, 115, 115];
-  let y = 22;
-  const newPageIf = h => { if (y + h > 272) { doc.addPage(); y = 22; } };
+  const fonts = await pdfFonts();
+  if (fonts) PDF_FONTS.forEach(([f, fam, sty], i) => { doc.addFileToVFS(f, fonts[i]); doc.addFont(f, fam, sty); });
+  const SERIF = fonts ? 'Spectral' : 'times', MONO = fonts ? 'Plex' : 'courier';
+  const st = S.settings, c = clientById(inv.clientId) || {}, t = totals(inv), isQ = inv.kind === 'quote';
+  const L = 17, RR = 193, W = RR - L;
+  const red = [196, 0, 0], ink = [20, 20, 20], grey = [120, 120, 120], light = [170, 170, 170], rule = [228, 228, 228];
+  const mono = (size, col = grey, bold) => { doc.setFont(MONO, bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...col); };
+  const serif = (size, col = ink, bold) => { doc.setFont(SERIF, bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...col); };
+  // small spaced-out caps label
+  const label = (txt, x, y, col = red, align = 'left') => { mono(6.5, col); doc.setCharSpace(.55); doc.text(txt.toUpperCase(), x, y, { align }); doc.setCharSpace(0); };
+  let y;
+  const bottomAt = 252;
+  const newPage = () => { doc.addPage(); y = 22; };
 
-  doc.setFillColor(...red); doc.rect(0, 0, 210, 3.5, 'F');
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(19); doc.setTextColor(...ink);
-  doc.text(st.business || st.name || 'Invoice', L, y);
-  doc.setFontSize(22); doc.setTextColor(...red);
-  const isQ = inv.kind === 'quote';
-  doc.text(isQ ? 'QUOTE' : 'INVOICE', RR, y, { align: 'right' });
-  y += 9;
+  // header
+  const name = st.business || st.name || 'Invoice';
+  pdfSigil(doc, L, 13, 15, red);
+  serif(25, ink, true); doc.text(name, L + 19.5, 22.5);
+  if (st.tagline) { mono(6.8, light); doc.setCharSpace(.6); doc.text(st.tagline.toUpperCase(), L + 20, 28.2); doc.setCharSpace(0); }
+  serif(30, red); doc.text(isQ ? 'Quote' : 'Invoice', RR, 23.5, { align: 'right' });
+  mono(8.5, grey); doc.text(inv.number, RR, 30, { align: 'right' });
+  doc.setDrawColor(...red); doc.setLineWidth(.3); doc.line(L, 38, RR, 38);
 
-  // from (left) + meta (right)
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
-  const from = [st.business && st.name ? st.name : '', ...String(st.address || '').split('\n'), st.email, st.phone].map(s => (s || '').trim()).filter(Boolean);
-  doc.setTextColor(...grey);
-  from.forEach((l, i) => doc.text(l, L, y + i * 4.6));
-  [[isQ ? 'Quote no.' : 'Invoice no.', inv.number], ['Date', fmtDate(inv.date)], [isQ ? 'Valid until' : 'Due', fmtDate(inv.due)]].forEach(([k, v], i) => {
-    doc.setTextColor(...grey); doc.text(k, RR - 52, y + i * 5.2);
-    doc.setTextColor(...ink); doc.text(v, RR, y + i * 5.2, { align: 'right' });
-  });
-  y += Math.max(from.length * 4.6, 16) + 8;
+  // from / bill to / dates
+  y = 46;
+  const col2 = L + 51;
+  label('From', L, y); label('Bill to', col2, y); label(isQ ? 'Valid' : 'Dates', RR, y, red, 'right');
+  const from = [st.business && st.name ? st.name : '', ...String(st.address || '').split('\n')].map(x => x.trim()).filter(Boolean);
+  const fromSoft = [st.email, st.phone].filter(Boolean);
+  const to = [c.name, c.contact && c.contact !== c.name ? 'FAO ' + c.contact : '', ...String(c.address || '').split('\n')].map(x => (x || '').trim()).filter(Boolean);
+  const lh = 4.7;
+  let yy = y + 5.5;
+  serif(10, ink); from.forEach(l => { doc.text(l, L, yy); yy += lh; });
+  serif(10, grey); fromSoft.forEach(l => { doc.text(l, L, yy); yy += lh; });
+  const hFrom = yy;
+  yy = y + 5.5; serif(10, ink);
+  to.forEach(l => { doc.text(doc.splitTextToSize(l, 52)[0], col2, yy); yy += lh; });
+  if (c.email) { serif(10, grey); doc.text(c.email, col2, yy); yy += lh; }
+  const hTo = yy;
+  yy = y + 5.5;
+  serif(10, ink); doc.text(`Issued ${fmtDate(inv.date)}`, RR, yy, { align: 'right' }); yy += lh;
+  const dueTxt = fmtDate(inv.due), pre = isQ ? 'Until ' : 'Due ';
+  serif(10, ink, true); doc.text(dueTxt, RR, yy, { align: 'right' });
+  const dw = doc.getTextWidth(dueTxt); serif(10, ink); doc.text(pre, RR - dw, yy, { align: 'right' }); yy += lh;
+  if (st.vatReg && st.vatNo) { serif(10, grey); doc.text('VAT ' + st.vatNo, RR, yy, { align: 'right' }); yy += lh; }
+  y = Math.max(hFrom, hTo, yy) + 9;
 
-  // bill to
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...red);
-  doc.text('BILL TO', L, y); y += 5;
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...ink);
-  const to = [c.name, c.contact && c.contact !== c.name ? 'FAO ' + c.contact : '', ...String(c.address || '').split('\n'), c.email]
-    .map(s => (s || '').trim()).filter(Boolean);
-  to.forEach((l, i) => doc.text(l, L, y + i * 4.8));
-  y += to.length * 4.8 + 9;
-
-  // table
-  const cQty = 136, cRate = 162;
-  doc.setFillColor(244, 244, 244); doc.rect(L, y - 5.2, W, 8, 'F');
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...grey);
-  doc.text('DESCRIPTION', L + 2, y); doc.text('QTY', cQty, y, { align: 'right' });
-  doc.text('RATE', cRate, y, { align: 'right' }); doc.text('AMOUNT', RR - 2, y, { align: 'right' });
-  y += 8;
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-  for (const l of inv.items) {
-    const lines = doc.splitTextToSize(l.desc || '', cQty - L - 18);
-    const h = lines.length * 4.8;
-    newPageIf(h + 4);
-    doc.setTextColor(...ink);
-    doc.text(lines, L + 2, y);
+  // line items
+  const cQty = 133, cRate = 162;
+  const thead = () => {
+    mono(6.5, light); doc.setCharSpace(.55);
+    doc.text('DESCRIPTION', L, y); doc.text('QTY', cQty, y, { align: 'right' }); doc.text('RATE', cRate, y, { align: 'right' }); doc.text('AMOUNT', RR, y, { align: 'right' });
+    doc.setCharSpace(0);
+    y += 3; doc.setDrawColor(...ink); doc.setLineWidth(.3); doc.line(L, y, RR, y); y += 6.5;
+  };
+  thead();
+  inv.items.forEach((l, i) => {
+    // "LED tech, First Direct Arena, 11–12 Dec 2026" -> main line + smaller detail line
+    const d = String(l.desc || ''), k = d.indexOf(', ');
+    const main = k > 0 ? d.slice(0, k) : d, sub = k > 0 ? d.slice(k + 2) : '';
+    serif(10.5, ink); const ml = doc.splitTextToSize(main, cQty - L - 14);
+    serif(8.5, grey); const sl = sub ? doc.splitTextToSize(sub, cQty - L - 14) : [];
+    const h = ml.length * 4.8 + sl.length * 4;
+    if (y + h > bottomAt - 20) { newPage(); thead(); }
+    serif(10.5, ink); doc.text(ml, L, y);
     doc.text(String(+l.qty % 1 ? (+l.qty).toFixed(2) : +l.qty), cQty, y, { align: 'right' });
     doc.text(money(l.rate), cRate, y, { align: 'right' });
-    doc.text(money((+l.qty || 0) * (+l.rate || 0)), RR - 2, y, { align: 'right' });
-    y += h + 1.5;
-    doc.setDrawColor(228); doc.line(L, y, RR, y);
-    y += 5;
-  }
+    doc.text(money((+l.qty || 0) * (+l.rate || 0)), RR, y, { align: 'right' });
+    if (sl.length) { serif(8.5, grey); doc.text(sl, L, y + ml.length * 4.8 - .6); }
+    y += h + 3.2;
+    const last = i === inv.items.length - 1;
+    doc.setDrawColor(...(last ? ink : rule)); doc.setLineWidth(last ? .3 : .2); doc.line(L, y - 2.2, RR, y - 2.2);
+    y += 4.5;
+  });
 
   // totals
-  y += 2; newPageIf(30);
-  const totRow = (k, v, big) => {
-    doc.setFont('helvetica', big ? 'bold' : 'normal'); doc.setFontSize(big ? 12 : 10);
-    doc.setTextColor(...(big ? ink : grey)); doc.text(k, RR - 62, y);
-    doc.setTextColor(...(big ? red : ink)); doc.text(v, RR - 2, y, { align: 'right' });
-    y += big ? 8 : 5.5;
-  };
-  if (t.vat) { totRow('Subtotal', money(t.sub)); totRow(`VAT ${inv.vatRate}%`, money(t.vat)); }
-  doc.setDrawColor(...red); doc.setLineWidth(.5); doc.line(RR - 62, y - 3.5, RR, y - 3.5); doc.setLineWidth(.2);
+  if (y > bottomAt - 22) newPage();
   y += 2;
-  totRow(isQ ? 'Total' : 'Total due', money(t.total), true);
-  y += 6;
+  if (t.vat) {
+    mono(8.5, grey); doc.text('Subtotal', cRate - 18, y, { align: 'right' }); serif(10.5, ink); doc.text(money(t.sub), RR, y, { align: 'right' }); y += 5.5;
+    mono(8.5, grey); doc.text(`VAT ${inv.vatRate}%`, cRate - 18, y, { align: 'right' }); serif(10.5, ink); doc.text(money(t.vat), RR, y, { align: 'right' }); y += 8;
+  }
+  serif(26, ink); doc.text(money(t.total), RR, y + 3, { align: 'right' });
+  const tw = doc.getTextWidth(money(t.total));
+  label(isQ ? 'Total' : 'Total due', RR - tw - 12, y + 1.5, red, 'right');
+  y += 14;
 
-  // payment details
-  const pay = isQ ? [] : [['Bank', st.bankName], ['Account name', st.accName], ['Sort code', st.sortCode], ['Account no.', st.accNo]].filter(r => r[1]);
-  if (pay.length) {
-    newPageIf(pay.length * 5 + 14);
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...red);
-    doc.text('PAYMENT DETAILS', L, y); y += 5.5;
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-    [...pay, ['Reference', inv.number]].forEach(([k, v]) => {
-      doc.setTextColor(...grey); doc.text(k, L, y);
-      doc.setTextColor(...ink); doc.text(String(v), L + 32, y); y += 5;
-    });
-    doc.setTextColor(...grey); doc.setFontSize(9);
-    doc.text(`Payment due by ${fmtDate(inv.due)}.`, L, y + 1); y += 9;
+  // notes under the total
+  if (inv.notes) {
+    serif(9.5, grey); const nl = doc.splitTextToSize(inv.notes, W * .62);
+    if (y + nl.length * 4.4 > bottomAt - 4) newPage();
+    label('Notes', L, y); doc.setFont(SERIF, 'normal'); doc.setFontSize(9.5); doc.setTextColor(...grey);
+    doc.text(nl, L, y + 5); y += 5 + nl.length * 4.4 + 4;
   }
 
-  const notes = [inv.notes, isQ ? `This quote is valid until ${fmtDate(inv.due)}. Final invoice reflects actual hours worked.` : st.footer].filter(Boolean).join('\n\n');
-  if (notes) {
-    const nl = doc.splitTextToSize(notes, W);
-    newPageIf(nl.length * 4.5);
-    doc.setFontSize(9.5); doc.setTextColor(...grey); doc.text(nl, L, y);
+  // bottom block: how to pay (or quote terms)
+  if (y > bottomAt - 4) newPage();
+  const by = Math.max(y, bottomAt);
+  if (!isQ) {
+    const bankLine = [st.bankName, st.accName].filter(Boolean).join(' · ');
+    const accLine = [st.sortCode, st.accNo].filter(Boolean).join(' · ');
+    if (bankLine || accLine) {
+      label('Pay by bank transfer', L, by);
+      mono(9, ink); let ly = by + 5.5;
+      if (bankLine) { doc.text(bankLine, L, ly); ly += 4.8; }
+      if (accLine) { doc.text(accLine, L, ly); ly += 4.8; }
+      mono(9, ink); doc.text('Reference ', L, ly); const rw = doc.getTextWidth('Reference ');
+      mono(9, ink, true); doc.text(inv.number, L + rw, ly);
+    }
+  } else {
+    label('Terms', L, by);
+    serif(9.5, grey); doc.text(doc.splitTextToSize(`Valid until ${fmtDate(inv.due)}. Final invoice reflects actual hours worked.`, W * .55), L, by + 5.5);
   }
+  if (st.footer && !isQ) { serif(10, grey); doc.text(st.footer, RR, by + 15, { align: 'right' }); }
 
-  // footer on every page
+  // foot of every page
   const pages = doc.getNumberOfPages();
-  for (let p = 1; p <= pages; p++) {
-    doc.setPage(p); doc.setFontSize(8); doc.setTextColor(...grey);
-    const f = [st.business || st.name, st.vatReg && st.vatNo ? 'VAT reg. ' + st.vatNo : '', pages > 1 ? `Page ${p} of ${pages}` : ''].filter(Boolean).join('  ·  ');
-    doc.text(f, 105, 289, { align: 'center' });
+  for (let pg = 1; pg <= pages; pg++) {
+    doc.setPage(pg);
+    const foot = [st.website ? st.website.replace(/^https?:\/\//, '').replace(/\/$/, '') : (st.business || st.name), pages > 1 ? `${pg} / ${pages}` : ''].filter(Boolean).join('   ·   ');
+    mono(6.5, [190, 190, 190]); doc.setCharSpace(.7); doc.text(foot.toUpperCase(), 105, 287, { align: 'center' }); doc.setCharSpace(0);
   }
   return doc;
 }
@@ -1737,6 +1785,7 @@ function parseReceipt(text) {
 const SET_FIELDS = [
   ['#Your details'],
   ['name', 'Your name'], ['business', 'Trading name', 'text', 'Optional. Shown at the top of invoices'],
+  ['tagline', 'Tagline on invoices', 'text', 'Optional. e.g. Video · LED · Live production'], ['website', 'Website', 'text', 'Optional. Shown at the foot of invoices'],
   ['address', 'Address', 'textarea'], ['email', 'Email', 'email'], ['phone', 'Phone', 'tel'],
   ['#Bank details', 'Printed on invoices so clients can pay you.'],
   ['bankName', 'Bank'], ['accName', 'Account name'], ['sortCode', 'Sort code'], ['accNo', 'Account number'],
