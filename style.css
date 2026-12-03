@@ -317,3 +317,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--red); box-shadow
 .cd.job { background: var(--red); color: #000; border-color: var(--red); box-shadow: 0 0 8px rgba(255,26,26,.35); }
 .cd.pen { border: 1px dashed var(--red); }
 .cd.sel { outline: 2px solid var(--text); outline-offset: 1px; }
+
+.tabs button { position: relative; }
+.badge { position: absolute; top: 4px; left: calc(50% + 6px); background: var(--red); color: #000; font-family: var(--mono); font-size: 9px; font-weight: 600; min-width: 16px; height: 16px; line-height: 16px; border-radius: 8px; padding: 0 4px; box-shadow: 0 0 8px rgba(255,26,26,.6); letter-spacing: 0; }

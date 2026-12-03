@@ -22,6 +22,7 @@ function doPost(e) {
     if (d.rite) return out(riteSave(d.rite));
     if (d.riteEvents) return out({ ok: true, events: riteEvents(d.riteEvents) });
     if (d.scanEnquiries) return out({ ok: true, mails: scanEnquiries(d.scanEnquiries) });
+    if (d.replyEnquiry) return out(replyEnquiry(d.replyEnquiry));
     if (d.titheJobs) return out({ ok: true, synced: workCalendar(d.titheJobs.cal, d.titheJobs.items || []) });
     if (!d.to || !d.pdf) return out({ ok: false, error: 'Missing email or PDF' });
 
@@ -160,9 +161,20 @@ function scanEnquiries(days) {
     if (!hint.test(subj + '\n' + body)) return;
     // skip shops, receipts and newsletters
     if (/no-?reply|notifications?@|mailer|newsletter/i.test(m.getFrom()) || /unsubscribe/i.test(m.getPlainBody())) return;
-    out.push({ id: th.getId(), subj: subj, from: m.getFrom(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: body });
+    out.push({ id: th.getId(), mid: m.getId(), subj: subj, from: m.getFrom(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), body: body });
   });
   return out;
+}
+
+// reply in the same thread, to whoever last wrote (not me)
+function replyEnquiry(r) {
+  const th = GmailApp.getThreadById(r.id);
+  if (!th) return { ok: false, error: 'Email thread not found' };
+  const me = Session.getEffectiveUser().getEmail().toLowerCase();
+  const msgs = th.getMessages().filter(function (m) { return m.getFrom().toLowerCase().indexOf(me) < 0; });
+  const m = msgs.length ? msgs[msgs.length - 1] : th.getMessages()[th.getMessageCount() - 1];
+  m.reply(String(r.body || '').slice(0, 5000));
+  return { ok: true };
 }
 
 function killEvent(cal, id) {

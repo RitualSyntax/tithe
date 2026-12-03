@@ -42,6 +42,8 @@ const DEFAULTS = {
   vatReg: false, vatRate: 20, vatNo: '',
   scriptUrl: '', scriptToken: '', bccSelf: true,
   workCal: true, workCalName: 'Work', dayRate: '', scanMail: true,
+  replyYes: "Hi {name},\n\nYes, I'm free {date}. Pencil me in and send over the details when you have them.\n\nThanks,\n{me}",
+  replyNo: "Hi {name},\n\nThanks for thinking of me. Unfortunately I'm already booked {date}, but please keep me in mind for the next one.\n\nThanks,\n{me}",
   subject: 'Invoice {number} from {business}',
   body: 'Hi {client},\n\nPlease find attached invoice {number} for {total}, due by {due}.\n\nThanks,\n{name}'
 };
@@ -207,8 +209,9 @@ let tab = 'home', invFilter = 'all', viewYear = taxYearOf(today()), calMonth = t
 const TABS = [['home', 'Home'], ['work', 'Work'], ['invoices', 'Invoices'], ['clients', 'Clients'], ['expenses', 'Expenses'], ['tax', 'Tax']];
 
 function render() {
+  const nWork = S.settings.scanMail ? possibleWork().length + followUps().length : 0;
   $('#tabs').innerHTML = TABS.map(([k, l]) =>
-    `<button data-act="tab" data-tab="${k}" class="${tab === k ? 'on' : ''}">${pix(k)}${l}</button>`).join('');
+    `<button data-act="tab" data-tab="${k}" class="${tab === k ? 'on' : ''}">${pix(k)}${l}${k === 'work' && nWork ? `<span class="badge">${nWork}</span>` : ''}</button>`).join('');
   $('#app').innerHTML = VIEWS[tab]();
 }
 
@@ -284,17 +287,27 @@ const VIEWS = {
     const dayJobs = sortJobs(onDay(selDay));
     const ready = readyToInvoice();
     const upcoming = sortJobs(live.filter(j => jobEnd(j) >= td)).slice(0, 6);
-    const pw = S.settings.scanMail ? possibleWork() : [];
+    const pw = S.settings.scanMail ? possibleWork() : [], fu = S.settings.scanMail ? followUps() : [];
     return `
+      ${fu.length ? `<div class="card warn"><h3>Updates on your pencils</h3>${fu.map(f => `<div class="item" style="cursor:default"><div style="min-width:0">
+          <b>${esc((clientById(f.j.clientId) || {}).name || 'Job')}</b> <span class="muted">${jobRange(f.j)}</span>
+          <div class="small" style="margin-top:2px">${f.type === 'confirm' ? 'Their latest email sounds like it\'s <b class="ok">confirmed</b>.' : 'Their latest email sounds like it\'s <b class="red">cancelled</b>.'}</div>
+          <div class="row" style="margin-top:8px">${f.type === 'confirm' ? `<button class="btn solid sm" data-act="fuApply" data-id="${esc(f.e.id)}" data-t="confirmed">Mark confirmed</button>` : `<button class="btn solid sm" data-act="fuApply" data-id="${esc(f.e.id)}" data-t="cancelled">Mark cancelled</button>`}
+            <button class="btn ghost sm" data-act="enqMail" data-id="${esc(f.e.id)}">Email</button>
+            <button class="btn ghost sm" data-act="fuSkip" data-id="${esc(f.e.id)}">Not yet</button></div>
+        </div></div>`).join('')}</div>` : ''}
       ${pw.length ? `<div class="card warn"><div class="row spread"><h3 style="margin:0">Possible work</h3><span class="mono muted">From your email</span></div>
-        ${pw.map(p => `<div class="item" style="cursor:default"><div style="min-width:0">
-          <b>${esc(p.who)}</b> <span class="muted">${fmtDate(p.start)}${p.end && p.end !== p.start ? ' – ' + fmtDate(p.end) : ''}${p.call ? ' · ' + p.call : ''}</span>
+        ${pw.map(p => { const cl = clashes(p.start, p.end || p.start); return `<div class="item" style="cursor:default"><div style="min-width:0;flex:1">
+          <b>${esc(p.who)}</b> <span class="muted">${enqDateText(p).replace(/^on /, '')}${p.call ? ' · ' + p.call + (p.finish ? '–' + p.finish : '') : ''}</span>
           <div class="mono muted" style="text-transform:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.title || '(no subject)')}</div>
           ${p.venue || p.rate ? `<div class="mono muted" style="text-transform:none">${[p.venue, p.rate ? '£' + p.rate + (p.rateType === 'hour' ? '/hr' : p.rateType === 'fixed' ? ' job' : '/day') : ''].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
-          <div class="row" style="margin-top:8px"><button class="btn solid sm" data-act="enqAdd" data-id="${esc(p.id)}">Add</button>
+          ${cl.length ? `<div class="small red" style="margin-top:2px">Clashes with ${esc(clashText(cl))}</div>` : ''}
+          <div class="row" style="margin-top:8px">
+            <button class="btn solid sm" data-act="enqYes" data-id="${esc(p.id)}">I'm free</button>
+            <button class="btn ghost sm" data-act="enqNo" data-id="${esc(p.id)}">Can't do it</button>
             <button class="btn ghost sm" data-act="enqMail" data-id="${esc(p.id)}">Email</button>
             <button class="btn ghost sm" data-act="enqIgnore" data-id="${esc(p.id)}">Ignore</button></div>
-        </div></div>`).join('')}</div>` : ''}
+        </div></div>`; }).join('')}</div>` : ''}
       <div class="card cal">
         <div class="row spread"><button class="btn ghost sm" data-act="calMove" data-d="-1">‹</button>
           <b>${monthName}</b><button class="btn ghost sm" data-act="calMove" data-d="1">›</button></div>
@@ -773,9 +786,11 @@ function jobSheet(arg, date) {
     <p class="hint" id="jSum"></p>
     <label>Status<select id="jStatus">${JOB_STATUS.map(([k, l]) => `<option value="${k}" ${cj.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Notes<textarea id="jNotes" rows="2" placeholder="Contact on the day, parking, kit, PO number">${esc(cj.notes)}</textarea></label>
+    <p class="small red" id="jClash"></p>
     ${inv ? `<p class="hint">On invoice <a href="#" data-act="openInv" data-id="${inv.id}" class="red">${esc(inv.number)}</a>.</p>` : ''}
     <div class="actions">
       <button class="btn solid" data-act="saveJob">Save</button>
+      ${cj.thread ? `<button class="btn ghost" data-act="enqMail" data-id="${esc(cj.thread)}">Email</button>` : ''}
       ${isNew ? '' : '<button class="btn ghost" data-act="dupJob">Copy to another day</button><button class="btn ghost danger" data-act="delJob">Delete</button>'}
     </div>
   `, () => {
@@ -783,6 +798,8 @@ function jobSheet(arg, date) {
       readJob();
       const n = jobDays(cj).length, h = jobHours(cj);
       $('#jSum').textContent = `${n} day${n === 1 ? '' : 's'}${h ? `, ${r2(h)}h a day` : ''}${+cj.rate ? ` · ${money(jobAmount(cj))}` : ''}`;
+      const cl = cj.status === 'cancelled' ? [] : clashes(cj.start, jobEnd(cj), cj.id);
+      $('#jClash').textContent = cl.length ? 'Clashes with ' + clashText(cl) : '';
     };
     $('#jAll').onchange = () => { $('#jTimes').hidden = $('#jAll').checked; upd(); };
     $('#jStart').onchange = () => { if ($('#jEnd').value < $('#jStart').value) $('#jEnd').value = $('#jStart').value; upd(); };
@@ -873,42 +890,149 @@ const NOT_WORK = { from: /no-?reply|do-?not-?reply|notifications?@|mailer|newsle
   subj: /\b(order|shipped|dispatched|delivery|delivered|receipt|payment|statement|password|verify|verification|newsletter|sale|discount|subscription|renewal)\b/i };
 const quoteless = b => String(b || '').split(/\n(?:On .{5,120}wrote:|-{3,}\s*Original Message|From: .+\nSent: )/)[0];
 
+// ---- date finder for enquiries ----
+// returns {start, end, days} for the job the email is about, or null
+const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, couple: 2 };
+function findDates(txt, base) {
+  const yr = +base.slice(0, 4);
+  const monI = w => MONTHS3.indexOf(String(w).slice(0, 3).toLowerCase());
+  const dayI = w => DAYS3.indexOf(String(w).slice(0, 3).toLowerCase());
+  const valid = (y, mi, d) => mi >= 0 && mi < 12 && d >= 1 && d <= new Date(y, mi + 1, 0).getDate();
+  // no year given -> this year, or next if it's already been
+  const mk = (d, mi, y) => {
+    d = +d;
+    if (y) { y = +y < 100 ? 2000 + +y : +y; return valid(y, mi, d) ? `${y}-${pad(mi + 1)}-${pad(d)}` : null; }
+    let c = valid(yr, mi, d) ? `${yr}-${pad(mi + 1)}-${pad(d)}` : null;
+    if (c && c < addDays(base, -7)) c = valid(yr + 1, mi, d) ? `${yr + 1}-${pad(mi + 1)}-${pad(d)}` : null;
+    return c;
+  };
+  const wdNext = (want, from, incl) => { let d = incl ? from : addDays(from, 1); for (let i = 0; i < 7; i++) { if (new Date(d + 'T12:00').getDay() === want) return d; d = addDays(d, 1); } return d; };
+  // "friday 12th" with no month: the next 12th that falls on a friday (or just the next 12th)
+  const domNext = (n, want) => {
+    let d = base;
+    for (let i = 0; i < 400; i++) { if (+d.slice(8) === +n && (want < 0 || new Date(d + 'T12:00').getDay() === want)) return d; d = addDays(d, 1); }
+    return want >= 0 ? domNext(n, -1) : null;
+  };
+
+  const spans = [], used = [];
+  const free = (i, j) => !used.some(([a, b]) => i < b && j > a);
+  const take = (src, flags, fn) => {
+    const re = new RegExp(src, flags || 'gi'); let m;
+    while ((m = re.exec(txt))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      const i = m.index, j = i + m[0].length;
+      if (!free(i, j)) continue;
+      const r = fn(m);
+      if (r && r.s) { r.i = i; r.j = j; if (!r.e || r.e < r.s) r.e = r.s; spans.push(r); used.push([i, j]); }
+    }
+  };
+  const ORD = '(?:st|nd|rd|th)?';
+  const SEP = '\\s*(?:-|–|—|to|until|till|thru|through)\\s*';
+  const LSEP = '\\s*(?:,|&|and|\\+|\\/)\\s*';
+  const WDN = '(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\\.?';
+  const WD = `(?:${WDN}\\s+)?(?:the\\s+)?`;
+  const MON = MON_RE;
+  const YR = '(?:,?\\s+(\\d{4}))?';
+  const listOf = (nums, mi, y) => { const ds = nums.map(n => mk(n, mi, y)).filter(Boolean).sort(); return ds.length ? { s: ds[0], e: ds[ds.length - 1], list: ds } : null; };
+
+  // 30th dec - 2nd jan
+  take(`\\b${WD}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${MON}${SEP}${WD}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${MON}${YR}`, 'gi', m => {
+    const s = mk(m[1], monI(m[2]), m[5]); let e = mk(m[3], monI(m[4]), m[5]);
+    if (s && e && e < s) e = mk(m[3], monI(m[4]), +s.slice(0, 4) + 1);
+    return { s, e };
+  });
+  // december 30 - january 2
+  take(`\\b${MON}\\s+(\\d{1,2})${ORD}${SEP}${MON}\\s+(\\d{1,2})${ORD}${YR}`, 'gi', m => {
+    const s = mk(m[2], monI(m[1]), m[5]); let e = mk(m[4], monI(m[3]), m[5]);
+    if (s && e && e < s) e = mk(m[4], monI(m[3]), +s.slice(0, 4) + 1);
+    return { s, e };
+  });
+  // 12th-14th december
+  take(`\\b${WD}(\\d{1,2})${ORD}${SEP}${WD}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${MON}${YR}`, 'gi', m => ({ s: mk(m[1], monI(m[3]), m[4]), e: mk(m[2], monI(m[3]), m[4]) }));
+  // 12th, 13th and 14th december
+  take(`\\b${WD}(\\d{1,2})${ORD}((?:${LSEP}${WD}\\d{1,2}${ORD})+)\\s+(?:of\\s+)?${MON}${YR}`, 'gi', m => listOf([m[1], ...m[2].match(/\d{1,2}(?!\d)/g)], monI(m[3]), m[4]));
+  // december 12-14
+  take(`\\b${MON}\\s+(\\d{1,2})${ORD}${SEP}(\\d{1,2})${ORD}\\b${YR}`, 'gi', m => ({ s: mk(m[2], monI(m[1]), m[4]), e: mk(m[3], monI(m[1]), m[4]) }));
+  // december 12, 13 and 14
+  take(`\\b${MON}\\s+(\\d{1,2})${ORD}((?:${LSEP}\\d{1,2}${ORD}(?![\\d:.]))+)${YR}`, 'gi', m => listOf([m[2], ...m[3].match(/\d{1,2}(?!\d)/g)], monI(m[1]), m[4]));
+  // 12/12 - 14/12
+  take('\\b(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?' + SEP + '(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?\\b', 'gi', m => {
+    const s = mk(m[1], +m[2] - 1, m[3]); let e = mk(m[4], +m[5] - 1, m[6] || m[3]);
+    if (s && e && e < s) e = mk(m[4], +m[5] - 1, +s.slice(0, 4) + 1);
+    return { s, e };
+  });
+  // 12-14/12
+  take('\\b(\\d{1,2})' + SEP + '(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?\\b', 'gi', m => ({ s: mk(m[1], +m[3] - 1, m[4]), e: mk(m[2], +m[3] - 1, m[4]) }));
+  // single dates
+  take(`\\b${WD}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${MON}${YR}`, 'gi', m => ({ s: mk(m[1], monI(m[2]), m[3]) }));
+  take(`\\b${MON}\\s+(\\d{1,2})${ORD}(?![\\d:.])\\b${YR}`, 'gi', m => ({ s: mk(m[2], monI(m[1]), m[3]) }));
+  take('\\b(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?\\b', 'g', m => +m[2] <= 12 ? { s: mk(m[1], +m[2] - 1, m[3]) } : null);
+  // fri 12th - sun 14th (no month)
+  take(`\\b(${WDN})\\s+(?:the\\s+)?(\\d{1,2})${ORD}${SEP}(${WDN})\\s+(?:the\\s+)?(\\d{1,2})${ORD}\\b(?!\\s*(?:[:.]\\d|am|pm))`, 'gi', m => {
+    const s = domNext(m[2], dayI(m[1])); if (!s) return null;
+    let e = s; for (let k = 0; k < 14; k++) { e = addDays(s, k); if (+e.slice(8) === +m[4]) break; }
+    return { s, e };
+  });
+  // friday 12th, saturday 13th
+  take(`\\b(${WDN})\\s+(?:the\\s+)?(\\d{1,2})(st|nd|rd|th)?\\b(?!\\s*(?:[:.]\\d|am|pm|\\/|%|£))`, 'gi', m => ({ s: domNext(m[2], dayI(m[1])) }));
+  // on the 12th
+  take('\\b(?:on|from|for|starting|start|do|doing|cover|covering|free|available|about|around|until|till|by|over|booked|book|need you|work|working)\\s+(?:on\\s+)?the\\s+(\\d{1,2})(?:st|nd|rd|th)\\b(?!\\s+floor)', 'gi', m => ({ s: domNext(m[1], -1) }));
+  // this/next weekend
+  take('\\b(this|next|the|over the)\\s+weekend\\b', 'gi', m => {
+    let s = wdNext(6, base, true);
+    if (/next/i.test(m[1]) && (new Date(s + 'T12:00') - new Date(base + 'T12:00')) / 864e5 < 5) s = addDays(s, 7);
+    return { s, e: addDays(s, 1) };
+  });
+  // friday to sunday / fri-sun / friday and saturday
+  take(`\\b(?:(this|next|on|from)\\s+)?(${WDN})\\s*(?:-|–|to|until|till|through|and|&|\\+)\\s*(${WDN})\\b`, 'gi', m => {
+    let s = wdNext(dayI(m[2]), base, false);
+    if (/next/i.test(m[1] || '') && (new Date(s + 'T12:00') - new Date(base + 'T12:00')) / 864e5 < 3) s = addDays(s, 7);
+    return { s, e: wdNext(dayI(m[3]), s, true) };
+  });
+  // this friday / next tuesday / on monday
+  take(`\\b(this|next|on|from|for)\\s+(${WDN})(?!\\s+(?:the\\s+)?\\d)`, 'gi', m => {
+    let s = wdNext(dayI(m[2]), base, false);
+    if (/next/i.test(m[1]) && (new Date(s + 'T12:00') - new Date(base + 'T12:00')) / 864e5 < 3) s = addDays(s, 7);
+    return { s };
+  });
+  take('\\b(tomorrow)\\b', 'gi', () => ({ s: addDays(base, 1) }));
+
+  const lo = today(), hi = addDays(today(), 400);
+  const ok = spans.filter(x => x.s >= lo && x.s <= hi).sort((a, b) => a.i - b.i);
+  if (!ok.length) return null;
+  // the job = earliest date mentioned
+  const firstSpan = ok.reduce((a, b) => b.s < a.s ? b : a);
+  let start = firstSpan.s, end = firstSpan.e, list = firstSpan.list || null;
+
+  // separate mentions close by ("get in fri 12th, show sat 13th, out sun 14th") join up
+  if (!list && end === start) {
+    const near = ok.filter(x => x !== firstSpan && x.s > start && x.s <= addDays(start, 7) && Math.abs(x.i - firstSpan.i) < 160);
+    if (near.length) {
+      const all = [start, ...near.map(x => x.s), ...near.map(x => x.e)].sort();
+      end = all[all.length - 1];
+      list = [...new Set([start, ...near.flatMap(x => x.list || [x.s])])].sort();
+    }
+  }
+
+  // "3 days", "a two-day install", "for a couple of days"
+  if (end === start) {
+    const dm = /\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|couple)(?:\s+of)?[\s-]*days?\b/i.exec(txt);
+    if (dm) { const n = +dm[1] || NUMW[dm[1].toLowerCase()]; if (n >= 2 && n <= 30) end = addDays(start, n - 1); }
+  }
+  // only keep the day list if it has gaps
+  let gaps = null;
+  if (list && list.length > 1) { const span = Math.round((new Date(end + 'T12:00') - new Date(start + 'T12:00')) / 864e5) + 1; if (span > list.length) gaps = list; }
+  return { start, end, days: gaps };
+}
+
 function parseEnquiry(e) {
   e = { ...e, body: quoteless(e.body) };
   const txt = (e.subj + '\n' + e.body).replace(/\s+/g, ' ');
   const base = e.date || today();
-  const yr = +base.slice(0, 4);
-  const mk = (d, mi, y) => { y = y ? (+y < 100 ? 2000 + +y : +y) : yr; let s = `${y}-${pad(mi + 1)}-${pad(+d)}`; if (s < base && !y) s = `${y + 1}-${s.slice(5)}`; return s; };
-  const dates = [];
+  const fd = findDates(txt, base);
+  const first = fd ? { s: fd.start } : null;
+  const end = fd ? fd.end : null;
   let m;
-  // 12th-14th December / 12 - 14 Dec 2026
-  const r1 = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|to|until|till)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MON_RE}(?:\\s+(\\d{4}))?`, 'gi');
-  while ((m = r1.exec(txt))) dates.push({ s: mk(m[1], MONTHS3.indexOf(m[3].slice(0, 3).toLowerCase()), m[4]), e: mk(m[2], MONTHS3.indexOf(m[3].slice(0, 3).toLowerCase()), m[4]), i: m.index });
-  // 12th December / Friday 12 Dec
-  const r2 = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MON_RE}(?:,?\\s+(\\d{4}))?`, 'gi');
-  while ((m = r2.exec(txt))) dates.push({ s: mk(m[1], MONTHS3.indexOf(m[2].slice(0, 3).toLowerCase()), m[3]), i: m.index });
-  // December 12th
-  const r3 = new RegExp(`\\b${MON_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4}))?`, 'gi');
-  while ((m = r3.exec(txt))) dates.push({ s: mk(m[2], MONTHS3.indexOf(m[1].slice(0, 3).toLowerCase()), m[3]), i: m.index });
-  // 12/12 or 12/12/26 (uk)
-  const r4 = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g;
-  while ((m = r4.exec(txt))) if (+m[2] >= 1 && +m[2] <= 12) dates.push({ s: mk(m[1], +m[2] - 1, m[3]), i: m.index });
-  // tomorrow / this or next friday, from the email's own date
-  if ((m = /\btomorrow\b/i.exec(txt))) dates.push({ s: addDays(base, 1), i: m.index });
-  const r5 = /\b(this|next|on)\s+(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b/gi;
-  while ((m = r5.exec(txt))) {
-    const want = DAYS3.indexOf(m[2].toLowerCase());
-    let d = addDays(base, 1);
-    for (let i = 0; i < 7; i++) { if (new Date(d + 'T12:00').getDay() === want) break; d = addDays(d, 1); }
-    if (m[1].toLowerCase() === 'next' && (new Date(d + 'T12:00') - new Date(base + 'T12:00')) / 864e5 < 3) d = addDays(d, 7);
-    dates.push({ s: d, i: m.index });
-  }
-  const ok = dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d.s) && !isNaN(new Date(d.s + 'T12:00')) && d.s >= today() && d.s <= addDays(today(), 400))
-    .sort((a, b) => a.i - b.i);
-  const first = ok.length ? ok.reduce((a, b) => b.s < a.s ? b : a) : null;
-  let end = first ? (first.e || first.s) : null;
-  // two plain dates close together read as a range ("12 Dec ... until 14 Dec")
-  if (first && !first.e) { const later = ok.filter(d => d.s > first.s && d.s <= addDays(first.s, 10)); if (later.length && /until|till|to|through|-|–/i.test(txt.slice(first.i, later[0].i + 5))) end = later[0].s; }
 
   // times
   let call = '', finish = '';
@@ -940,13 +1064,77 @@ function parseEnquiry(e) {
   const guess = client ? client.name : (!dom || GENERIC.test(dom) ? fm[1] || email : dom.split('.')[0].replace(/[-_]/g, ' ').replace(/\b\w/g, x => x.toUpperCase()));
 
   const title = e.subj.replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '').trim();
-  return { id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
+  return { days: fd ? fd.days : null, mid: e.mid, id: e.id, title, subj: e.subj, from: fm[1] || email, email, clientId: client ? client.id : '', who: guess, start: first ? first.s : null, end, call, finish, rate, rateType, venue, mailDate: e.date };
 }
 
 function possibleWork() {
   return (S.enq.list || []).filter(e => !S.enq.seen[e.id] && !NOT_WORK.from.test(e.from) && !NOT_WORK.subj.test(e.subj) && !/unsubscribe/i.test(e.body)).map(parseEnquiry)
-    .filter(p => p.start && !S.jobs.some(j => j.clientId && j.clientId === p.clientId && j.start === p.start))
+    .filter(p => p.start && !S.jobs.some(j => j.thread === p.id || (j.clientId && j.clientId === p.clientId && j.start === p.start)))
     .sort((a, b) => a.start.localeCompare(b.start));
+}
+
+// other jobs on the same days
+function clashes(start, end, notId) {
+  return S.jobs.filter(j => j.id !== notId && j.status !== 'cancelled' && j.start <= end && jobEnd(j) >= start);
+}
+const clashText = cs => cs.map(j => (clientById(j.clientId) || {}).name || 'another job').join(', ');
+
+// later emails on a thread we already made a job from
+const CONFIRM_RE = /\b(confirm(ed|ing)?|you'?re booked|booked (you )?in|locked in|go ahead|all set|see you (on|then|there)|you'?re in|you are in|good to go|that'?s great,? thanks)\b/i;
+const NOT_CONFIRM_RE = /\b(not (yet )?confirmed|unconfirmed|tbc|to be confirmed|still waiting|once confirmed|can you confirm|please confirm)\b/i;
+const CANCEL_RE = /\b(cancel(l)?ed|cancel(l)?ing|no longer (need|required|going ahead)|won'?t (need|be needing)|not needed|fallen through|postponed|called off|stand you down)\b/i;
+function followUps() {
+  const out = [];
+  (S.enq.list || []).forEach(e => {
+    const sn = S.enq.seen[e.id];
+    if (!sn || typeof sn !== 'object' || sn.st !== 'added' || !e.mid || sn.mid === e.mid) return;
+    const j = S.jobs.find(x => x.id === sn.job);
+    if (!j || j.status === 'cancelled' || jobEnd(j) < today()) return;
+    const body = quoteless(e.body);
+    if (CANCEL_RE.test(body)) out.push({ type: 'cancel', e, j });
+    else if (j.status === 'pencil' && CONFIRM_RE.test(body) && !NOT_CONFIRM_RE.test(body)) out.push({ type: 'confirm', e, j });
+  });
+  return out;
+}
+
+function enqDateText(p) {
+  const a = fmtDate(p.start).replace(/ \d{4}$/, ''), b = p.end && p.end !== p.start ? fmtDate(p.end).replace(/ \d{4}$/, '') : '';
+  return b ? `${a.split(' ')[1] === b.split(' ')[1] ? a.split(' ')[0] : a}–${b}` : 'on ' + a;
+}
+function fillReply(tpl, p) {
+  const first = (p.from || '').trim().split(/\s+/)[0] || 'there';
+  return String(tpl || '').replace(/\{name\}/g, /@/.test(first) ? 'there' : first).replace(/\{date\}/g, enqDateText(p))
+    .replace(/\{me\}/g, (S.settings.name || S.settings.business || '').split(' ')[0] || '');
+}
+function jobFromEnquiry(p) {
+  let cid = p.clientId;
+  if (!cid) {
+    // new client from the sender
+    const c = { id: uid(), name: p.who, contact: p.from && p.from !== p.who ? p.from : '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry.' };
+    S.clients.push(c); save('clients'); cid = c.id;
+  }
+  const notes = [`From email: "${p.subj}" (${p.from || p.email}, ${fmtDate(p.mailDate)})`,
+    p.days ? 'Days mentioned: ' + p.days.map(d => fmtDate(d).replace(/ \d{4}$/, '')).join(', ') : ''].filter(Boolean).join('\n');
+  jobSheet({ id: uid(), clientId: cid, title: p.title.slice(0, 60), venue: p.venue, start: p.start, end: p.end || p.start,
+    allDay: !p.call, call: p.call || '08:00', finish: p.finish || (p.call ? '' : '18:00'),
+    rate: p.rate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', status: 'pencil',
+    notes, thread: p.id, mid: p.mid });
+}
+function openThread(id) {
+  const em = (S.settings.email || '').trim();
+  window.open(`https://mail.google.com/mail/${em ? '?authuser=' + encodeURIComponent(em) : 'u/0/'}#all/${encodeURIComponent(id)}`, '_blank');
+}
+
+// reply sheet: edit, send, then (for yes) open the job
+function replySheet(p, yes) {
+  openSheet(`
+    ${head(yes ? "Reply: I'm free" : "Reply: can't do it")}
+    <p class="hint">Goes back to ${esc(p.from || p.email)} in the same email thread, from your work Gmail.</p>
+    <label>Message<textarea id="rBody" rows="9">${esc(fillReply(yes ? S.settings.replyYes : S.settings.replyNo, p))}</textarea></label>
+    <div class="actions">
+      <button class="btn solid" data-act="replySend" data-id="${esc(p.id)}" data-yes="${yes ? 1 : ''}">${yes ? 'Send & pencil it in' : 'Send'}</button>
+      ${yes ? `<button class="btn ghost" data-act="enqAdd" data-id="${esc(p.id)}">Just pencil it in</button>` : ''}
+    </div>`);
 }
 
 async function checkMail(loud) {
@@ -960,8 +1148,12 @@ async function checkMail(loud) {
     const ids = new Set(j.mails.map(m => m.id));
     Object.keys(S.enq.seen).forEach(k => { if (!ids.has(k)) delete S.enq.seen[k]; });
     save('enq');
-    if (tab === 'work') render();
-    if (loud) { const n = possibleWork().length; toast(n ? `${n} possible job${n === 1 ? '' : 's'} found` : 'Nothing new in your inbox'); }
+    if ($('#sheet').hidden) render();
+    if (loud) {
+      const n = possibleWork().length, u = followUps().length;
+      const bits = [n ? `${n} possible job${n === 1 ? '' : 's'}` : '', u ? `${u} update${u === 1 ? '' : 's'} on your pencils` : ''].filter(Boolean);
+      toast(bits.length ? bits.join(' and ') : 'Nothing new in your inbox');
+    }
   } catch (e) {
     if (loud) toast(/Missing email|pdf|needs update/i.test(e.message) ? 'Your Google script needs the latest update (see README)' : e.message, 7000);
   }
@@ -1173,6 +1365,7 @@ const SET_FIELDS = [
   ['workCal', 'Put my work in Google Calendar', 'check'], ['workCalName', 'Calendar name'],
   ['dayRate', 'Usual day rate £', 'number', 'Filled in for you on new jobs.'],
   ['scanMail', 'Look for possible work in my email', 'check'],
+  ['replyYes', '"I\'m free" reply', 'textarea'], ['replyNo', '"Can\'t do it" reply', 'textarea', '{name} = their first name, {date} = the dates, {me} = your first name.'],
   ['#Email sending', 'Paste your Google mail script URL and token (see README). Leave blank to use the share sheet instead. Templates can use {number} {client} {total} {due} {date} {name} {business}.'],
   ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'], ['bccSelf', 'BCC me a copy', 'check'],
   ['subject', 'Subject'], ['body', 'Message', 'textarea']
@@ -1184,7 +1377,7 @@ function settingsSheet() {
     if (k[0] === '#') return `<div class="sec">${k.slice(1)}</div>${label ? `<p class="hint">${esc(label)}</p>` : ''}`;
     const v = st[k];
     if (type === 'check') return `<label class="check"><input type="checkbox" id="s_${k}" ${v ? 'checked' : ''}>${label}</label>`;
-    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${k === 'body' ? 6 : 3}">${esc(v)}</textarea></label>`;
+    if (type === 'textarea') return `<label>${label}<textarea id="s_${k}" rows="${/^(body|reply)/.test(k) ? 6 : 3}">${esc(v)}</textarea></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
     if (type === 'select') return `<label>${label}<select id="s_${k}">${extra.map(([o, t]) => `<option value="${o}" ${v === o ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     return `<label>${label}<input id="s_${k}" type="${type}" ${type === 'number' ? 'inputmode="decimal" step="any"' : ''} value="${esc(v)}"></label>${extra ? `<p class="hint">${esc(extra)}</p>` : ''}`;
   };
@@ -1259,7 +1452,7 @@ function exportCsv() {
 
 // ---------- actions ----------
 const ACTS = {
-  tab: d => { tab = d.tab; render(); scrollTo(0, 0); if (tab === 'work' && Date.now() - (S.enq.at || 0) > 3600e3) checkMail(false); },
+  tab: d => { tab = d.tab; render(); scrollTo(0, 0); if (tab === 'work' && Date.now() - (S.enq.at || 0) > 15 * 60e3) checkMail(false); },
   settings: () => settingsSheet(),
   closeSheet: () => closeSheet(),
   closeViewer: () => { $('#viewer').hidden = true; $('#viewer').innerHTML = ''; },
@@ -1329,6 +1522,7 @@ const ACTS = {
     if (!cj.allDay && (!cj.call || !cj.finish)) { toast('Add call and finish times, or tick All day'); return; }
     const i = S.jobs.findIndex(j => j.id === cj.id);
     i < 0 ? S.jobs.push({ ...cj }) : (S.jobs[i] = { ...cj });
+    if (cj.thread && (!S.enq.seen[cj.thread] || typeof S.enq.seen[cj.thread] !== 'object')) { S.enq.seen[cj.thread] = { st: 'added', job: cj.id, mid: cj.mid || '' }; save('enq'); }
     save('jobs'); queueJobSync();
     selDay = cj.start; calMonth = cj.start.slice(0, 7);
     closeSheet(true); tab = tab === 'home' ? 'home' : 'work'; render(); toast('Saved');
@@ -1341,25 +1535,37 @@ const ACTS = {
   jobsToInv: d => invoiceFromJobs(d.c),
   checkMail: (d, el, e) => { if (e) e.preventDefault(); toast('Checking your inbox…'); checkMail(true); },
   enqIgnore: d => { S.enq.seen[d.id] = 'ignored'; save('enq'); render(); },
-  enqMail: d => {
-    const em = (S.settings.email || '').trim();
-    window.open(`https://mail.google.com/mail/${em ? '?authuser=' + encodeURIComponent(em) : 'u/0/'}#all/${encodeURIComponent(d.id)}`, '_blank');
-  },
+  enqMail: d => openThread(d.id),
   enqAdd: d => {
     const p = possibleWork().find(x => x.id === d.id); if (!p) return;
-    let cid = p.clientId;
-    if (!cid) {
-      // new client from the sender
-      const c = { id: uid(), name: p.who, contact: p.from && p.from !== p.who ? p.from : '', email: p.email, cc: '', address: '', notes: 'Added from an email enquiry.' };
-      S.clients.push(c); save('clients'); cid = c.id;
-    }
-    S.enq.seen[p.id] = 'added'; save('enq');
-    jobSheet({ id: uid(), clientId: cid, title: p.title.slice(0, 60), venue: p.venue, start: p.start, end: p.end || p.start,
-      allDay: !p.call, call: p.call || '08:00', finish: p.finish || (p.call ? '' : '18:00'),
-      rate: p.rate || S.settings.dayRate || '', rateType: p.rate ? p.rateType : 'day', status: 'pencil',
-      notes: `From email: "${p.subj}" (${p.from || p.email}, ${fmtDate(p.mailDate)})` });
+    jobFromEnquiry(p);
     toast('Check the details, then Save');
   },
+  enqYes: d => { const p = possibleWork().find(x => x.id === d.id); if (p) replySheet(p, true); },
+  enqNo: d => { const p = possibleWork().find(x => x.id === d.id); if (p) replySheet(p, false); },
+  replySend: async (d, btn) => {
+    const p = possibleWork().find(x => x.id === d.id); if (!p) return;
+    const body = $('#rBody').value.trim(); if (!body) { toast('Write something first'); return; }
+    busy(btn, 'Sending…');
+    try {
+      const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, replyEnquiry: { id: p.id, body } });
+      if (!j.ok) throw new Error(j.error || 'Script said no');
+    } catch (e) {
+      busy(btn);
+      toast(/Missing email|pdf/i.test(e.message) ? 'Your Google script needs the latest update to send replies' : 'Not sent. ' + e.message, 7000);
+      return;
+    }
+    if (d.yes) { jobFromEnquiry(p); toast('Replied. Check the job, then Save'); }
+    else { S.enq.seen[p.id] = 'ignored'; save('enq'); closeSheet(true); render(); toast('Replied'); }
+  },
+  fuApply: d => {
+    const sn = S.enq.seen[d.id], e = (S.enq.list || []).find(x => x.id === d.id), j = sn && S.jobs.find(x => x.id === sn.job);
+    if (!j) return;
+    j.status = d.t; sn.mid = e ? e.mid : sn.mid;
+    save('jobs'); save('enq'); queueJobSync(); render();
+    toast(d.t === 'confirmed' ? 'Confirmed' : 'Cancelled, and taken off your calendar');
+  },
+  fuSkip: d => { const sn = S.enq.seen[d.id], e = (S.enq.list || []).find(x => x.id === d.id); if (sn && e) { sn.mid = e.mid; save('enq'); render(); } },
   syncWork: () => { S.settings = readSettings(); save('settings'); syncJobs(true); },
   saveClient: () => {
     cc.name = $('#cName').value.trim(); cc.contact = $('#cContact').value.trim();
@@ -1451,6 +1657,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet
   $('#gearBtn').innerHTML = pix('gear');
   try { await load(); } catch (e) { toast('Storage broke: ' + e.message, 8000); }
   render();
+  const mailDue = () => S.settings.scanMail && S.settings.scriptUrl && Date.now() - (S.enq.at || 0) > 30 * 60e3;
+  if (mailDue()) setTimeout(() => checkMail(false), 1200);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && mailDue()) checkMail(false); });
   // ask chrome not to bin our data when space is low
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
