@@ -41,7 +41,7 @@ const DEFAULTS = {
   otherIncome: 0, basis: 'cash',
   vatReg: false, vatRate: 20, vatNo: '',
   scriptUrl: '', scriptToken: '', bccSelf: true,
-  workCal: true, workCalName: 'Work', dayRate: '', scanMail: true,
+  workCal: true, workCalName: 'Work', dayRate: '', scanMail: true, sync: false,
   dayHours: 10, otMode: 'x1.5', otRate: '', halfRate: '', homeAddr: '', pencilDays: 5,
   overdueEmail: true, lateFee: true, quotePrefix: 'Q-', nextQuote: 1, quoteValid: 14,
   chaseBody: "Hi {client},\n\nJust a friendly reminder that invoice {number} for {total} was due on {due} and is now {days} days overdue. I've attached it again for convenience.\n\nCould you let me know when it'll be paid?\n\nThanks,\n{name}",
@@ -59,7 +59,7 @@ const DEFAULTS = {
   body: 'Hi {client},\n\nPlease find attached invoice {number} for {total}, due by {due}.\n\nThanks,\n{name}'
 };
 
-const S = { settings: { ...DEFAULTS }, clients: [], invoices: [], expenses: [], jobs: [], enq: { at: 0, list: [], seen: {} }, pay: { at: 0, list: [], remit: [], seen: {} } };
+const S = { settings: { ...DEFAULTS }, del: {}, clients: [], invoices: [], expenses: [], jobs: [], enq: { at: 0, list: [], seen: {} }, pay: { at: 0, list: [], remit: [], seen: {} } };
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -174,13 +174,101 @@ const db = {
   keys: s => db.req(s, 'readonly', o => o.getAllKeys()),
   clear: s => db.req(s, 'readwrite', o => o.clear())
 };
-const save = k => db.put('kv', k, S[k]).catch(e => toast('Save failed: ' + e.message, 5000));
+const put = k => db.put('kv', k, S[k]).catch(e => toast('Save failed: ' + e.message, 5000));
+const save = k => { if (SYNCED.includes(k) || k === 'settings') stamp(k); syncSoon(); return put(k); };
+
+// ---------- sync between devices (script + drive) ----------
+// every record gets _t when it changes, deletes go in S.del, settings get a time per key
+const SYNCED = ['clients', 'invoices', 'expenses', 'jobs'];
+const sigs = {};
+let syncGen = 0;
+const sig = r => { const { _t, ...x } = r; return JSON.stringify(x); };
+function snapSigs(k) {
+  if (k === 'settings') { const m = {}; for (const [key, v] of Object.entries(S.settings)) if (key !== '_ts') m[key] = JSON.stringify(v); sigs.settings = m; return; }
+  sigs[k] = Object.fromEntries(S[k].map(r => [r.id, sig(r)]));
+}
+function stamp(k) {
+  const now = Date.now(), prev = sigs[k] || {};
+  let hit = false;
+  if (k === 'settings') {
+    const ts = S.settings._ts = S.settings._ts || {};
+    for (const [key, v] of Object.entries(S.settings)) if (key !== '_ts' && key !== 'lastSync' && prev[key] !== JSON.stringify(v)) { ts[key] = now; hit = true; }
+  } else {
+    const seen = new Set();
+    S[k].forEach(r => { seen.add(r.id); if (prev[r.id] !== sig(r)) { r._t = now; hit = true; } });
+    for (const id of Object.keys(prev)) if (!seen.has(id)) { S.del[id] = now; hit = true; }
+    if (hit) put('del');
+  }
+  snapSigs(k);
+  if (hit) syncGen++;
+}
+const syncOn = () => S.settings.sync && S.settings.scriptUrl && S.settings.scriptToken;
+function syncSoon() { if (!syncOn()) return; clearTimeout(syncSoon.t); syncSoon.t = setTimeout(syncNow, 4000); }
+let syncing = false, syncAgain = false;
+async function syncNow(loud) {
+  if (!syncOn()) { if (loud) toast('Turn on sync and set up the Google script first'); return; }
+  if (!navigator.onLine) { if (loud) toast("You're offline. It'll sync when you're back."); return; }
+  if (syncing) { syncAgain = true; return; }
+  syncing = true; clearTimeout(syncSoon.t);
+  const gen = syncGen, { _ts, ...settings } = S.settings;
+  // first sync on this device: its settings lose to what's already synced, bar the script ones
+  const setTs = S.settings.lastSync ? _ts || {} : Object.fromEntries(['scriptUrl', 'scriptToken', 'sync'].map(k => [k, (_ts || {})[k] || Date.now()]));
+  const mine = { del: S.del, settings, setTs, seen: S.enq.seen, paySeen: S.pay.seen };
+  SYNCED.forEach(k => mine[k] = S[k]);
+  try {
+    const j = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, titheSync: mine });
+    if (!j.ok) throw new Error(j.error || 'Script said no');
+    // changed something while that was in flight, go again rather than overwrite it
+    if (syncGen !== gen) syncAgain = true;
+    else { await applySync(j.data); syncReceipts(j.receipts || []); }
+    S.settings.lastSync = Date.now(); put('settings'); snapSigs('settings');
+    if (loud) toast('Synced');
+  } catch (e) {
+    if (loud) toast(/titheSync|Unknown/i.test(e.message) ? 'Your Google script needs the latest update for sync' : 'Sync failed. ' + e.message, 7000);
+  } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; setTimeout(syncNow, 500); }
+  }
+}
+async function applySync(m) {
+  if (!m) return;
+  const before = JSON.stringify(SYNCED.map(k => S[k])) + JSON.stringify(S.settings);
+  SYNCED.forEach(k => { S[k] = m[k] || []; put(k); snapSigs(k); });
+  const keep = { scriptUrl: S.settings.scriptUrl, scriptToken: S.settings.scriptToken, lastSync: S.settings.lastSync };
+  S.settings = { ...DEFAULTS, ...(m.settings || {}), ...keep, _ts: m.setTs || {} };
+  put('settings'); snapSigs('settings');
+  S.del = m.del || {}; put('del');
+  S.enq.seen = { ...(m.seen || {}), ...S.enq.seen }; put('enq');
+  S.pay.seen = { ...(m.paySeen || {}), ...S.pay.seen }; put('pay');
+  const changed = before !== JSON.stringify(SYNCED.map(k => S[k])) + JSON.stringify(S.settings);
+  if (changed && $('#sheet').hidden) render();
+}
+// receipt photos go up/down one at a time
+async function syncReceipts(remote) {
+  const have = new Set(remote), local = new Set(await db.keys('receipts'));
+  for (const e of S.expenses.filter(x => x.hasReceipt)) {
+    try {
+      if (local.has(e.id) && !have.has(e.id)) {
+        const b = await db.get('receipts', e.id);
+        await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, rcptPut: { id: e.id, type: b.type, data: (await blobToData(b)).split(',').pop() } });
+      } else if (!local.has(e.id) && have.has(e.id)) {
+        const r = await callScript(S.settings.scriptUrl, { token: S.settings.scriptToken, rcptGet: e.id });
+        if (r.ok) await db.put('receipts', e.id, await (await fetch(`data:${r.type};base64,${r.data}`)).blob());
+      }
+    } catch (err) { break; }
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (S.settings.lastSync || 0) > 20000) syncNow(); });
+addEventListener('online', () => syncNow());
+setInterval(() => { if (!document.hidden) syncNow(); }, 180000);
 
 async function load() {
   for (const k of ['clients', 'invoices', 'expenses', 'jobs']) S[k] = (await db.get('kv', k)) || [];
   S.settings = { ...DEFAULTS, ...((await db.get('kv', 'settings')) || {}) };
   S.enq = { at: 0, list: [], seen: {}, ...((await db.get('kv', 'enq')) || {}) };
   S.pay = { at: 0, list: [], remit: [], seen: {}, ...((await db.get('kv', 'pay')) || {}) };
+  S.del = (await db.get('kv', 'del')) || {};
+  SYNCED.forEach(snapSigs); snapSigs('settings');
   // older jobs had no created time, start their pencil clock now
   let fix = false;
   S.jobs.forEach(j => { if (!j.created) { j.created = Date.now(); fix = true; } });
@@ -2135,7 +2223,8 @@ const SET_FIELDS = [
   ['artReplyYes', '"Interested" reply', 'textarea'], ['artReplyNo', '"Turn down" reply', 'textarea'],
   ['artQuoteBody', 'Art quote email', 'textarea', '{name} {me} {deposit}'],
   ['#Email sending', 'Paste your Google mail script URL and token (see README). Leave blank to use the share sheet instead. Templates can use {number} {client} {total} {due} {date} {name} {business}.'],
-  ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'], ['bccSelf', 'BCC me a copy', 'check'],
+  ['scriptUrl', 'Mail script URL', 'url'], ['scriptToken', 'Mail script token'],
+  ['sync', 'Sync between my devices', 'check', 'Keeps a copy in a "Tithe sync" folder in the Google Drive your script runs in. Turn it on with the same script URL and token on each device.'], ['bccSelf', 'BCC me a copy', 'check'],
   ['subject', 'Subject'], ['body', 'Message', 'textarea']
 ];
 
@@ -2152,7 +2241,8 @@ function settingsSheet() {
   openSheet(`
     ${head('Settings')}
     ${SET_FIELDS.map(f).join('')}
-    <div class="actions"><button class="btn ghost" data-act="testMail">Test mail script</button><button class="btn ghost" data-act="syncWork">Sync work calendar now</button></div>
+    <div class="actions"><button class="btn ghost" data-act="testMail">Test mail script</button><button class="btn ghost" data-act="syncWork">Sync work calendar now</button><button class="btn ghost" data-act="syncData">Sync devices now</button></div>
+    ${S.settings.sync && S.settings.lastSync ? `<p class="hint">Devices last synced ${new Date(S.settings.lastSync).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>` : ''}
     <div class="actions"><button class="btn solid" data-act="saveSettings">Save settings</button></div>
     <div class="sec">Monzo</div>
     <p class="hint">Lets Tithe see money coming into your Monzo account and match it to invoices. Read only, it can't move money. Setup steps are in the README.</p>
@@ -2530,7 +2620,9 @@ const ACTS = {
     if (st.email && !emailOk(st.email)) { toast('Your email looks wrong'); return; }
     if (st.artEmail && !st.artEmail.split(/[\s,;]+/).filter(Boolean).every(emailOk)) { toast('Your art email looks wrong'); return; }
     if (st.scriptUrl && !/^https:\/\/script\.google\.com\//.test(st.scriptUrl)) { toast('Mail script URL should start https://script.google.com/'); return; }
+    const wasOn = S.settings.sync;
     S.settings = st; save('settings'); closeSheet(true); render(); toast('Saved');
+    if (st.sync && !wasOn) setTimeout(() => syncNow(true), 600);
   },
   testMail: async (d, btn) => {
     const st = readSettings();
@@ -2543,6 +2635,11 @@ const ACTS = {
       toast(j.ok ? 'Mail script is alive · settings saved' : 'Script says: ' + j.error, 4000);
     } catch (e) { toast(/permission|error page/.test(e.message) ? e.message : 'Could not reach it. Check the URL and that it is deployed for Anyone.', 7000); }
     busy(btn);
+  },
+  syncData: async (d, btn) => {
+    const st = readSettings();
+    if (!st.sync) { toast('Tick "Sync between my devices" and Save first'); return; }
+    busy(btn, 'Syncing…'); await syncNow(true); busy(btn);
   },
   exportBackup: () => exportBackup(),
   importBackup: () => importBackup(),
@@ -2570,6 +2667,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet
   if (mailDue()) setTimeout(() => checkMail(false), 1200);
   const payDue = () => S.settings.monzoOn && S.settings.scriptUrl && Date.now() - (S.pay.at || 0) > 30 * 60e3;
   if (payDue()) setTimeout(() => checkPay(false), 2000);
+  if (syncOn()) setTimeout(() => syncNow(), 700);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && payDue()) checkPay(false); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && mailDue()) checkMail(false); });
   // ask chrome not to bin our data when space is low

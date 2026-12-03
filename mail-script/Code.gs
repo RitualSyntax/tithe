@@ -11,6 +11,7 @@ function authorise() {
   UrlFetchApp.fetch('https://www.google.com', { muteHttpExceptions: true });
   CalendarApp.getDefaultCalendar();
   Maps.newDirectionFinder();
+  syncFolder();
   morningTrigger(7);
   overdueTrigger();
 }
@@ -33,6 +34,9 @@ function doPost(e) {
     if (d.monzoAccounts) return out(monzoAccounts());
     if (d.monzoUse) { PropertiesService.getScriptProperties().setProperty('mzAccount', d.monzoUse); return out({ ok: true }); }
     if (d.monzoPayments) return out(monzoPayments(d.monzoPayments));
+    if (d.titheSync) return out(titheSync(d.titheSync));
+    if (d.rcptPut) return out(rcptPut(d.rcptPut));
+    if (d.rcptGet) return out(rcptGet(d.rcptGet));
     if (d.titheJobs) return out({ ok: true, synced: workCalendar(d.titheJobs.cal, d.titheJobs.items || []) });
     if (!d.to || !d.pdf) return out({ ok: false, error: 'Missing email or PDF' });
 
@@ -394,4 +398,81 @@ function doGet(e) {
 
 function out(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+
+// ---------- tithe sync: one json in drive, merged here so two devices can't stomp each other ----------
+const SYNC_COLLS = ['clients', 'invoices', 'expenses', 'jobs'];
+
+function syncFolder() {
+  const pr = PropertiesService.getScriptProperties();
+  const id = pr.getProperty('syncFolder');
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) {} }
+  const f = DriveApp.createFolder('Tithe sync');
+  pr.setProperty('syncFolder', f.getId());
+  return f;
+}
+function syncSub(name) {
+  const p = syncFolder(), it = p.getFoldersByName(name);
+  return it.hasNext() ? it.next() : p.createFolder(name);
+}
+function syncFile() {
+  const it = syncFolder().getFilesByName('tithe-data.json');
+  return it.hasNext() ? it.next() : syncFolder().createFile('tithe-data.json', '{}', 'application/json');
+}
+
+function titheSync(mine) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const f = syncFile();
+    let srv = {};
+    try { srv = JSON.parse(f.getBlob().getDataAsString() || '{}'); } catch (e) {}
+    const m = mergeSync(srv, mine || {});
+    f.setContent(JSON.stringify(m));
+    const rc = [], it = syncSub('receipts').getFiles();
+    while (it.hasNext()) rc.push(it.next().getName());
+    return { ok: true, data: m, receipts: rc };
+  } finally { lock.releaseLock(); }
+}
+
+// newest _t wins per record, deletes win if newer than the record
+function mergeSync(a, b) {
+  const out = { v: 1, at: Date.now(), del: {}, settings: {}, setTs: {} };
+  [a.del || {}, b.del || {}].forEach(function (d) { Object.keys(d).forEach(function (k) { out.del[k] = Math.max(out.del[k] || 0, d[k] || 0); }); });
+  // forget deletes older than a year
+  const old = Date.now() - 365 * 864e5;
+  Object.keys(out.del).forEach(function (k) { if (out.del[k] < old) delete out.del[k]; });
+  SYNC_COLLS.forEach(function (c) {
+    const by = {};
+    (a[c] || []).concat(b[c] || []).forEach(function (r) {
+      if (!r || !r.id) return;
+      const o = by[r.id];
+      if (!o || (r._t || 0) >= (o._t || 0)) by[r.id] = r;
+    });
+    out[c] = Object.keys(by).map(function (k) { return by[k]; }).filter(function (r) { return !(out.del[r.id] && out.del[r.id] >= (r._t || 0)); });
+  });
+  // settings per key
+  const sa = a.settings || {}, sb = b.settings || {}, ta = a.setTs || {}, tb = b.setTs || {};
+  Object.keys(sa).concat(Object.keys(sb)).forEach(function (k) {
+    const useB = !(k in sa) || ((k in sb) && (tb[k] || 0) > (ta[k] || 0));
+    out.settings[k] = useB ? sb[k] : sa[k];
+    out.setTs[k] = Math.max(ta[k] || 0, tb[k] || 0);
+  });
+  out.seen = Object.assign({}, a.seen || {}, b.seen || {});
+  out.paySeen = Object.assign({}, a.paySeen || {}, b.paySeen || {});
+  return out;
+}
+
+function rcptPut(r) {
+  const fo = syncSub('receipts'), it = fo.getFilesByName(r.id);
+  while (it.hasNext()) it.next().setTrashed(true);
+  fo.createFile(Utilities.newBlob(Utilities.base64Decode(r.data), r.type || 'image/jpeg', r.id));
+  return { ok: true };
+}
+function rcptGet(id) {
+  const it = syncSub('receipts').getFilesByName(id);
+  if (!it.hasNext()) return { ok: false, error: 'No receipt' };
+  const b = it.next().getBlob();
+  return { ok: true, type: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) };
 }

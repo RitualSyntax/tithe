@@ -109,9 +109,25 @@ Art and technical work live side by side. Every job, invoice and client is label
 - Replies, quotes, invoices and chasers for art go out from the art address and are signed with your art sign-off.
 - Earnings and the Tax tab split income into Technical and Art. It's still one self-employment return. The CSV marks each sale as technical or art.
 
+## Sync between devices
+
+Tithe can keep your phone and PC (or any number of devices) in step, through the same Google script. Nothing else to sign up for.
+
+1. Update the script (below) and run **authorise** again. It asks for Google Drive this time.
+2. On your phone: Settings → tick **Sync between my devices** → Save. Everything gets copied into a **Tithe sync** folder in that Google account's Drive.
+3. On the other device: open Tithe, put in the same script URL and token, tick **Sync between my devices**, Save. It pulls everything down.
+
+After that it syncs a few seconds after any change, whenever you open or switch back to Tithe, and every few minutes while it's open. If you're offline, changes wait and go when you're back.
+
+- Changes merge item by item, so editing a job on one device and an invoice on the other keeps both. If the same thing is edited on both, the newest edit wins.
+- Deleting something deletes it everywhere.
+- Receipt photos are stored as separate files in the same Drive folder.
+- **Sync devices now** in Settings forces a sync and shows when it last happened.
+- The Drive copy is also a running backup. On a new phone, set up sync and it all comes back.
+
 ## Google script update for all this
 
-Paste the latest `mail-script/Code.gs` in, put your token back on line 4, then run **authorise** and Allow (it asks for Maps and for running daily on its own, for the 9am overdue email), then Deploy → Manage deployments → New version.
+Paste the latest `mail-script/Code.gs` in, put your token back on line 4, then run **authorise** and Allow (it asks for Maps, Google Drive for sync, and for running daily on its own, for the 9am overdue email), then Deploy → Manage deployments → New version.
 
 ## How things work
 
